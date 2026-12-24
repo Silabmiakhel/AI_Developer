@@ -1,11 +1,16 @@
 use crate::{faiss::FaissStore, mysql::Mysql, embedding::{vector_to_bytes, bytes_to_vector}};
 use blake2::{Blake2b512, Digest};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use arc_swap::ArcSwapOption;
 use std::time::{Instant, Duration};
 
-struct Resident { key: String, built: Instant, index: FaissStore }
-static CACHE: OnceLock<Mutex<Option<Resident>>> = OnceLock::new();
-fn cache() -> &'static Mutex<Option<Resident>> { CACHE.get_or_init(|| Mutex::new(None)) }
+struct Resident { key: String, generation: u64, built: Instant, index: FaissStore }
+static CACHE: OnceLock<ArcSwapOption<Resident>> = OnceLock::new();
+static BUILD: Mutex<()> = Mutex::new(());
+static PUBLISH: Mutex<()> = Mutex::new(());
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+fn cache() -> &'static ArcSwapOption<Resident> { CACHE.get_or_init(ArcSwapOption::empty) }
 fn hash(s: &str) -> String { format!("{:x}", Blake2b512::digest(s.as_bytes())) }
 fn normalize(mut v: Vec<f32>) -> Option<Vec<f32>> {
     let norm = v.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
@@ -13,16 +18,33 @@ fn normalize(mut v: Vec<f32>) -> Option<Vec<f32>> {
     for x in &mut v { *x = (*x as f64 / norm) as f32; }
     Some(v)
 }
-pub fn invalidate() { if let Ok(mut guard) = cache().lock() { *guard = None; } }
-pub fn count() -> usize { cache().lock().ok().and_then(|g| g.as_ref().map(|r| r.index.len() as usize)).unwrap_or(0) }
+pub fn invalidate() {
+    if let Ok(_publish) = PUBLISH.lock() {
+        GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
+}
+pub fn count() -> usize { cache().load_full().map(|r| r.index.len() as usize).unwrap_or(0) }
+pub fn generation() -> u64 { GENERATION.load(Ordering::Acquire) }
+pub fn active_generation() -> Option<u64> { cache().load_full().map(|r| r.generation) }
+pub fn rebuilding() -> bool { BUILD.try_lock().is_err() }
 
 pub fn find<F>(db: &Mysql, model: &str, version: &str, message: &str, embed: F) -> Option<String>
 where F: Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> {
     let key = hash(&format!("normalized-v1:{}:{}", model, version));
-    let mut guard = cache().lock().ok()?;
-    if !guard.as_ref().map(|r| r.key == key && r.built.elapsed() < Duration::from_secs(30)).unwrap_or(false) {
+    let current = cache().load_full();
+    let generation = GENERATION.load(Ordering::Acquire);
+    let fresh = current.as_ref().map(|r| r.key == key && r.generation == generation && r.built.elapsed() < Duration::from_secs(30)).unwrap_or(false);
+    if !fresh {
+      if let Ok(_builder) = BUILD.try_lock() {
+        let generation = GENERATION.load(Ordering::Acquire);
+        let latest = cache().load_full();
+        if !latest.as_ref().map(|r| r.key == key && r.generation == generation && r.built.elapsed() < Duration::from_secs(30)).unwrap_or(false) {
         let questions = db.fast_aq_semantic_questions().ok()?;
-        if questions.is_empty() || questions.len() > 10000 { *guard = None; return None; }
+        if questions.is_empty() || questions.len() > 10000 {
+            let _publish = PUBLISH.lock().ok()?;
+            if GENERATION.load(Ordering::Acquire) == generation { cache().store(None); }
+            return None;
+        }
         let mut index: Option<FaissStore> = None;
         for q in questions {
             let qkey = hash(&q);
@@ -40,12 +62,19 @@ where F: Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> {
             if index.is_none() { index = Some(FaissStore::new(v.len()).ok()?); }
             index.as_mut()?.add(&v, &[q]).ok()?;
         }
-        *guard = Some(Resident { key, built: Instant::now(), index: index? });
+        let next = Arc::new(Resident { key: key.clone(), generation, built: Instant::now(), index: index? });
+        let _publish = PUBLISH.lock().ok()?;
+        if GENERATION.load(Ordering::Acquire) == generation { cache().store(Some(next)); }
+        }
+      }
     }
+    // Readers retain their own immutable snapshot even while another thread publishes.
+    let snapshot = cache().load_full()?;
+    if snapshot.key != key { return None; }
     let mut batch = embed(&[message.to_owned()], model).ok()?;
     if batch.len() != 1 { return None; }
     let query = normalize(batch.pop()?)?;
-    let hits = guard.as_ref()?.index.search(&query, 2).ok()?;
+    let hits = snapshot.index.search(&query, 2).ok()?;
     let (question, distance) = hits.first()?;
     // Unit-vector squared L2 = 2 - 2*cosine.
     if !distance.is_finite() || *distance > 0.20 { return None; }
