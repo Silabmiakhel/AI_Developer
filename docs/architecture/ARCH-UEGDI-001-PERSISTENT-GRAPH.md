@@ -28,3 +28,13 @@ https://dev.mysql.com/doc/refman/8.0/en/innodb-index-types.html
 
 ## Next gate
 Finalize node key encoding, kind registry, endpoint rules and ownership before DDL. No schema changes, runtime changes, or performance claims in this contract step.
+
+## 2.2.2.C — Rust contract validation
+- FN-UEGDI-028 / e14d12a: NodeKind repr(u8), Book=1, Chunk=2, Evidence=3, Claim=4, Experience=5, Skill=6, Capability=7. Reject unknown codes; never reuse assigned codes.
+- FN-UEGDI-029 / d5b3bb5: PersistentNodeId transparent NonZeroU64, zero rejected, full nonzero unsigned range, optional layout 8 bytes.
+- FN-UEGDI-030 / c237820: borrowed LogicalKey(kind, namespace, local_key), UTF-8 byte-exact, nonempty, namespace <=64 bytes, local key <=128 bytes, Unicode control characters rejected. No normalization or heap allocation by constructor. Limits require source ownership audit before SQL.
+- FN-UEGDI-031 / e5947d8: RelationKind repr(u8), DerivedFrom=1, Requires=2, RelatedTo=3, Supports=4, Contradicts=5. Only codes 1 and 2 are computational. Unknown codes rejected.
+- c32b9a0: persistence/mod.rs; 0b41555: test-only registration in evidence/mod.rs.
+- TECH-UEGDI-DB-004: Rust repr(u8), repr(transparent), NonZeroU64 and borrowed UTF-8 strings; no new dependencies. Reference: https://doc.rust-lang.org/std/num/type.NonZeroU64.html (not independently retrieved in this step).
+- TEST-UEGDI-025: user-reported locked release targeted regression, Windows GNU: 7 passed, 0 failed, 53 filtered, 0.01s, exit 0; compile 13.18s. All-target check 3.36s, exit 0, unchanged 17 warnings.
+Rust contract substage validated. No database writes or production integration. Source ownership, endpoint compatibility, durable version semantics and SQL constraints remain pending. Next gate: relationship integrity contract.
