@@ -1,5 +1,4 @@
-#[path = "../faiss.rs"]
-mod faiss;
+use madar_model_core::faiss;
 use faiss::FaissStore;
 #[path = "../faiss/validation.rs"]
 mod validation;
