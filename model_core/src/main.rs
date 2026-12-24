@@ -176,7 +176,7 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
     match (method, path) {
         ("GET", "/fast-aq/index-status") => {
             let (exact_entries, exact_hits, exact_misses) = fast_aq_exact::stats();
-            ("200 OK".into(), ct, format!("{{\"ok\":true,\"resident_vectors\":{},\"index_type\":\"IndexFlatL2\",\"refresh_seconds\":30,\"exact_entries\":{},\"exact_hits\":{},\"exact_misses\":{}}}", fast_aq_index::count(), exact_entries, exact_hits, exact_misses))
+            ("200 OK".into(), ct, format!("{{\"ok\":true,\"resident_vectors\":{},\"index_type\":\"IndexFlatL2\",\"refresh_seconds\":30,\"exact_entries\":{},\"exact_hits\":{},\"exact_misses\":{},\"generation\":{},\"active_generation\":{},\"rebuilding\":{}}}", fast_aq_index::count(), exact_entries, exact_hits, exact_misses, fast_aq_index::generation(), fast_aq_index::active_generation().map(|v| v.to_string()).unwrap_or_else(|| "null".into()), fast_aq_index::rebuilding()))
         }
         ("GET", "/fast-aq/settings") => {
             match fast_aq_ratio(&db) {
