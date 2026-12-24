@@ -1,3 +1,6 @@
+// Persistence contracts remain test-only until database integration.
+#[cfg(test)]
+mod persistence;
 pub mod identity;
 pub mod numeric_graph;
 pub mod interning;
