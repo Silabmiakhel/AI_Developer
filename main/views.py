@@ -25,6 +25,7 @@ PAGES = {
     'aq-log': 'A&Q Log',
     'bot-panel': 'Bot Panel',
     'model-panel': 'Model Panel',
+    'deputy': 'Deputy',
     'events': 'Events',
     'users': 'Users',
     'permissions': 'Permissions',
@@ -51,6 +52,8 @@ def index(request):
     page = request.GET.get('page', 'messages')
     if page not in PAGES:
         page = 'messages'
+    if page == 'deputy':
+        return render(request, 'index.html', {'active_page': page, 'page_title': PAGES[page], 'core_url': CORE_URL})
     kb_settings = KnowledgeBaseSettings.get_current()
     context = {
         'active_page': page,
