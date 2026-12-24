@@ -76,13 +76,23 @@ impl<R: RegistryContract> SharedGraph<R> {
         for (prerequisite, dependent) in relations {
             let a = self.registry.lookup(source_key(&prerequisite)).ok_or("unknown prerequisite")?;
             let b = self.registry.lookup(target_key(&dependent)).ok_or("unknown dependent")?;
-            if a == b { return Err("cycle"); }
-            if self.reverse[a.index()].contains(&b) { continue; }
-            if self.edges >= self.edge_limit { return Err("edge capacity"); }
-            self.check_payload(std::mem::size_of::<NodeId>())?;
-            self.insert_checked_edge(a, b)?;
+            self.insert_batch_resolved(a, b)?;
         }
         self.rebuild_topological_order()?;
+        Ok(())
+    }
+
+    /// FN-UEGDI-050: insert a resolved edge into an unpublished batch.
+    /// Global cycle validation is deferred; discard the batch on any error.
+    pub(super) fn insert_batch_resolved(&mut self, a: NodeId, b: NodeId) -> Result<(), &'static str> {
+        if a.index() >= self.reverse.len() { return Err("unknown prerequisite"); }
+        if b.index() >= self.reverse.len() { return Err("unknown dependent"); }
+        if a == b { return Err("cycle"); }
+        if self.reverse[a.index()].contains(&b) { return Ok(()); }
+        if self.edges >= self.edge_limit { return Err("edge capacity"); }
+        self.check_payload(std::mem::size_of::<NodeId>())?;
+        self.insert_checked_edge(a, b)?;
+        self.ranks = None;
         Ok(())
     }
 
