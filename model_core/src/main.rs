@@ -435,9 +435,12 @@ fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>
                 let mut pub_sources = Vec::new();
                 let mut core_sources = Vec::new();
                 for (i, h) in hits.iter().enumerate() {
+                    let evidence_id = kernel::evidence::identity(&h.book_id, &h.chunk_id, &h.text);
                     pub_sources.push(Json::Obj(vec![
                         ("index".into(), Json::Num((i + 1) as f64)),
                         ("resource_id".into(), Json::Str(h.book_id.clone())),
+                        ("chunk_id".into(), Json::Str(h.chunk_id.clone())),
+                        ("evidence_id".into(), Json::Str(evidence_id.clone())),
                         ("title".into(), Json::Str(h.title.clone())),
                         ("author".into(), Json::Str(h.author.clone().unwrap_or_default())),
                         ("page_number".into(), Json::Num(h.page_number as f64)),
@@ -447,6 +450,7 @@ fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>
                     ]));
                     core_sources.push(Json::Obj(vec![
                         ("index".into(), Json::Num((i + 1) as f64)),
+                        ("evidence_id".into(), Json::Str(evidence_id)),
                         ("title".into(), Json::Str(h.title.clone())),
                         ("author".into(), Json::Str(h.author.clone().unwrap_or_default())),
                         ("page_number".into(), Json::Num(h.page_number as f64)),
