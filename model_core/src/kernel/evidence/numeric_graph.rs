@@ -395,7 +395,7 @@ mod tests {
     fn batch_construction_validates_before_publication() {
         let names = ["c","b","a","isolated"];
         let relations = [("a","b"),("b","c"),("a","b")];
-        let mut g = NumericGraph::from_batch(4,2,100,100,names,relations).unwrap();
+        let mut g = NumericGraph::from_batch(4,3,100,100,names,relations).unwrap();
         assert_eq!(g.edges,2);
         assert_eq!(g.impact_order("a").unwrap(),vec!["a","b","c"]);
         assert_eq!(g.affected("isolated").len(),1);
