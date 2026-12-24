@@ -4,6 +4,10 @@ use super::{compatibility, edge::GraphEdge, id_adapter::GraphIdentity,
     node_id::PersistentNodeId, node_kind::NodeKind};
 use super::super::numeric_graph::NumericGraph;
 
+impl AsRef<str> for GraphIdentity {
+    fn as_ref(&self) -> &str { self.as_str() }
+}
+
 pub struct DependencyGate {
     graph: NumericGraph,
     kinds: HashMap<PersistentNodeId, NodeKind>,
@@ -24,7 +28,6 @@ impl DependencyGate {
         records: &[(PersistentNodeId, NodeKind)], relations: &[GraphEdge],
     ) -> Result<Self, &'static str> {
         let mut kinds = HashMap::new();
-        let mut names = HashMap::new();
         for &(id, kind) in records {
             if let Some(existing) = kinds.get(&id) {
                 if *existing != kind { return Err("node kind conflict"); }
@@ -32,9 +35,7 @@ impl DependencyGate {
             }
             if kinds.len() >= nodes { return Err("node capacity"); }
             kinds.try_reserve(1).map_err(|_| "allocation")?;
-            names.try_reserve(1).map_err(|_| "allocation")?;
             kinds.insert(id, kind);
-            names.insert(id, GraphIdentity::new(id));
         }
         for edge in relations {
             let source = *kinds.get(&edge.source()).ok_or("unknown source")?;
@@ -44,9 +45,9 @@ impl DependencyGate {
             }
         }
         let graph = NumericGraph::from_batch(nodes, edges, identity_bytes, payload_bytes,
-            names.values().map(GraphIdentity::as_str),
+            kinds.keys().copied().map(GraphIdentity::new),
             relations.iter().filter(|e| e.kind().is_computational()).map(|e|
-                (names[&e.source()].as_str(), names[&e.target()].as_str())))?;
+                (GraphIdentity::new(e.source()), GraphIdentity::new(e.target()))))?;
         let gate = Self { graph, kinds };
         gate.validate()?;
         Ok(gate)
