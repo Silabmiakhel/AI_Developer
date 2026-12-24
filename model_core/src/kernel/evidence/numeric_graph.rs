@@ -62,17 +62,28 @@ impl<R: RegistryContract> SharedGraph<R> {
     ) -> Result<Self, &'static str> {
         let mut graph = Self::with_payload_budget(nodes, edges, bytes, payload_budget);
         for name in names { graph.register(name_key(&name))?; }
-        for (prerequisite, dependent) in relations {
-            let a = graph.registry.lookup(source_key(&prerequisite)).ok_or("unknown prerequisite")?;
-            let b = graph.registry.lookup(target_key(&dependent)).ok_or("unknown dependent")?;
-            if a == b { return Err("cycle"); }
-            if graph.reverse[a.index()].contains(&b) { continue; }
-            if graph.edges >= graph.edge_limit { return Err("edge capacity"); }
-            graph.check_payload(std::mem::size_of::<NodeId>())?;
-            graph.insert_checked_edge(a, b)?;
-        }
-        graph.rebuild_topological_order()?;
+        graph.finish_batch(relations, source_key, target_key)?;
         Ok(graph)
+    }
+
+    /// FN-UEGDI-046: finish a private, pre-registered batch.
+    /// On failure the caller must discard the entire unpublished graph.
+    pub(super) fn finish_batch<A, B>(
+        &mut self, relations: impl IntoIterator<Item = (A, B)>,
+        source_key: impl Fn(&A) -> &R::Key,
+        target_key: impl Fn(&B) -> &R::Key,
+    ) -> Result<(), &'static str> {
+        for (prerequisite, dependent) in relations {
+            let a = self.registry.lookup(source_key(&prerequisite)).ok_or("unknown prerequisite")?;
+            let b = self.registry.lookup(target_key(&dependent)).ok_or("unknown dependent")?;
+            if a == b { return Err("cycle"); }
+            if self.reverse[a.index()].contains(&b) { continue; }
+            if self.edges >= self.edge_limit { return Err("edge capacity"); }
+            self.check_payload(std::mem::size_of::<NodeId>())?;
+            self.insert_checked_edge(a, b)?;
+        }
+        self.rebuild_topological_order()?;
+        Ok(())
     }
 
     pub fn with_payload_budget(nodes: usize, edges: usize, bytes: usize, payload_budget: usize) -> Self {
