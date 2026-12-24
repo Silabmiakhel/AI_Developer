@@ -47,12 +47,27 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'config.wsgi.application'
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
-    }
+# Explicit migration switch: keep legacy SQLite until data has been copied and verified.
+LEGACY_SQLITE = {
+    'ENGINE': 'django.db.backends.sqlite3',
+    'NAME': BASE_DIR / 'db.sqlite3',
 }
+if os.environ.get('MADAR_DJANGO_DB', 'sqlite') == 'mysql':
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.mysql',
+            'NAME': os.environ.get('MADAR_DB_NAME', 'madar'),
+            'USER': os.environ.get('MADAR_DB_USER', 'root'),
+            'PASSWORD': os.environ['MADAR_DB_PASSWORD'],
+            'HOST': os.environ.get('MADAR_DB_HOST', '127.0.0.1'),
+            'PORT': os.environ.get('MADAR_DB_PORT', '3306'),
+            'OPTIONS': {'charset': 'utf8mb4'},
+        },
+        'legacy': LEGACY_SQLITE,
+    }
+else:
+    DATABASES = {'default': LEGACY_SQLITE}
+
 
 LANGUAGE_CODE = 'en-us'
 TIME_ZONE = 'UTC'
