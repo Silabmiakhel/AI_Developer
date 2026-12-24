@@ -132,7 +132,7 @@ def api_model_settings(request):
 
 @require_POST
 def api_chat(request):
-    """RAG chat: retrieve KB chunks, send only those + question to the local model."""
+    """Proxy grounded chat to Rust, which owns retrieval and model execution."""
     try:
         payload = json.loads(request.body.decode('utf-8'))
     except Exception:
@@ -142,43 +142,8 @@ def api_chat(request):
     if not message:
         return JsonResponse({'ok': False, 'error': 'Message is empty'}, status=400)
 
-    kb_settings = KnowledgeBaseSettings.get_current()
-    try:
-        contexts = kb.search_knowledge(message, kb_settings)
-    except Exception as e:
-        return JsonResponse({'ok': False, 'error': f'Knowledge retrieval failed: {e}'}, status=503)
-
-    # Django only supplies retrieved passages; all model-facing logic (context
-    # assembly, [i] citation labels, grounding prompt, refusal policy, model call)
-    # is implemented in the Rust model core.
-    sources = []
-    core_sources = []
-    for i, c in enumerate(contexts, start=1):
-        sources.append({
-            'index': i,
-            'resource_id': c['resource_id'],
-            'title': c['title'],
-            'author': c.get('author', ''),
-            'page_number': c.get('page_number'),
-            'chapter': c.get('chapter', ''),
-            'heading': c.get('heading', ''),
-            'score': c['score'],
-        })
-        core_sources.append({
-            'index': i,
-            'title': c['title'],
-            'author': c.get('author', ''),
-            'page_number': c.get('page_number'),
-            'chapter': c.get('chapter', ''),
-            'heading': c.get('heading', ''),
-            'text': c['text'],
-        })
-
-    core_payload = {
-        'message': message,
-        'sources': core_sources,
-        'grounded': True,
-    }
+    # Rust owns retrieval and grounding; never pass Python-generated sources.
+    core_payload = {'message': message, 'grounded': True}
     try:
         body = json.dumps(core_payload).encode('utf-8')
         req = urllib.request.Request(
@@ -200,6 +165,7 @@ def api_chat(request):
 
     reply = data.get('reply', '')
     refusal = bool(data.get('refusal'))
+    sources = data.get('public_sources', [])
     AnswerRecord.objects.create(
         question=message[:4000],
         answer=reply[:20000],
@@ -210,13 +176,7 @@ def api_chat(request):
         'ok': True,
         'reply': reply,
         'sources': [] if refusal else sources,
-        'retrieval': {
-            'method': kb_settings.search_method,
-            'top_k': kb_settings.top_k,
-            'min_score': kb_settings.min_score,
-            'rerank': kb_settings.rerank_enabled,
-            'candidates': 0 if refusal else len(contexts),
-        },
+        'retrieval': {'method': 'rust', 'candidates': 0 if refusal else len(sources)},
     })
 
 
