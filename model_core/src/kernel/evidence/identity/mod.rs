@@ -27,3 +27,6 @@ impl EvidenceIdentity {
         codec::encode(&self.0)
     }
 }
+
+#[cfg(test)]
+mod tests;
