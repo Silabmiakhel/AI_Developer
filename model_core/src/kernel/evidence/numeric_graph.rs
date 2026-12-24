@@ -81,6 +81,17 @@ impl<R: RegistryContract> SharedGraph<R> {
         graph
     }
 
+    /// FN-UEGDI-043: borrowed identity lookup; IDs are local to this graph.
+    /// No allocation, mutation or conversion. Never persist the returned index.
+    pub(super) fn dense_id(&self, key: &R::Key) -> Option<NodeId> {
+        self.registry.lookup(key)
+    }
+
+    /// Number of registered dense slots, without scanning adjacency.
+    pub(super) fn node_count(&self) -> usize {
+        self.reverse.len()
+    }
+
     fn check_payload(&self, extra: usize) -> Result<(), &'static str> {
         let (bytes, _, _) = self.registry.memory_counts();
         let total = self.edges.checked_mul(std::mem::size_of::<NodeId>())
@@ -636,5 +647,30 @@ mod tests {
         g.connect("c","d").unwrap();
         assert_eq!(g.connect("a","d"), Err("edge capacity"));
         assert_eq!(g.edges,3);
+    }
+}
+
+#[cfg(test)]
+mod dense_access_tests {
+    use super::*;
+
+    #[test]
+    fn dense_access_preserves_registration_and_failure_boundaries() {
+        let mut graph = NumericGraph::with_payload_budget(2, 1, 2, 6);
+        assert_eq!(graph.node_count(), 0);
+        assert_eq!(graph.dense_id("a"), None);
+        graph.register("a").unwrap();
+        graph.register("a").unwrap();
+        graph.register("b").unwrap();
+        assert_eq!(graph.dense_id("a").unwrap().index(), 0);
+        assert_eq!(graph.dense_id("b").unwrap().index(), 1);
+        assert!(graph.register("c").is_err());
+        assert_eq!(graph.dense_id("c"), None);
+        assert_eq!(graph.node_count(), 2);
+        graph.connect("b", "a").unwrap();
+        graph.rebuild_topological_order().unwrap();
+        assert_eq!(graph.dense_id("a").unwrap().index(), 0);
+        assert_eq!(graph.dense_id("b").unwrap().index(), 1);
+        graph.validate().unwrap();
     }
 }
