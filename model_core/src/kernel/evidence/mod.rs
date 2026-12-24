@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod identity;
 pub mod numeric_graph;
 pub mod interning;
 // Reference implementation for regression tests; standalone benchmarks import it directly.
