@@ -262,83 +262,50 @@ def api_kb_resources(request):
 
 @require_POST
 def api_kb_upload(request):
-    kb.ensure_resource_dirs()
-    kb_settings = KnowledgeBaseSettings.get_current()
+    """Forward uploads to Rust; Rust owns storage, MySQL and indexing."""
     files = request.FILES.getlist('files') or request.FILES.getlist('file')
     if not files:
         return JsonResponse({'ok': False, 'error': 'No file uploaded.'}, status=400)
-
     category = (request.POST.get('category') or 'book').strip().lower()
+    language = (request.POST.get('language') or 'fa').strip().lower()
     if category not in {c[0] for c in Resource.CATEGORY_CHOICES}:
         return JsonResponse({'ok': False, 'error': 'Invalid category.'}, status=400)
-    language = (request.POST.get('language') or 'fa').strip().lower()
     if language not in {c[0] for c in KnowledgeBaseSettings.LANGUAGE_CHOICES}:
         return JsonResponse({'ok': False, 'error': 'Invalid language.'}, status=400)
-    author = (request.POST.get('author') or '').strip()[:255]
-    subject = (request.POST.get('subject') or '').strip()[:255]
-    edition = (request.POST.get('edition') or '').strip()[:80]
-    is_active = (request.POST.get('is_active', 'true').lower() not in ('false', '0', 'no', 'off'))
-
-    max_bytes = kb_settings.max_file_size_mb * 1024 * 1024
-    created_ids = []
-    uploaded = []
-    errors = []
-
-    for uploaded_file in files:
-        name = os.path.basename(uploaded_file.name or 'resource')
-        if uploaded_file.size > max_bytes:
-            errors.append(f'{name}: exceeds the {kb_settings.max_file_size_mb} MB limit.')
+    if request.POST.get('is_active', 'true').lower() in ('false', '0', 'no', 'off'):
+        return JsonResponse({'ok': False, 'error': 'Inactive uploads are not yet supported by Rust.'}, status=400)
+    fields = {'category': category, 'language': language}
+    for key, limit in [('author', 255), ('subject', 255), ('edition', 80), ('title', 255)]:
+        fields[key] = (request.POST.get(key) or '').strip()[:limit]
+    if len(files) > 1:
+        fields.pop('title', None)
+    uploaded, errors = [], []
+    for f in files:
+        name = os.path.basename(f.name or 'resource')
+        if not f.size or os.path.splitext(name)[1].lower() not in {'.pdf', '.txt', '.docx'}:
+            errors.append(f'{name}: empty or unsupported file (PDF, TXT, DOCX only).')
             continue
-        if uploaded_file.size == 0:
-            errors.append(f'{name}: file is empty.')
-            continue
-        ext = os.path.splitext(name)[1].lower()
-        if ext not in {'.pdf', '.txt', '.docx', '.md', '.markdown', '.csv', '.json', '.jsonl', '.xml', '.html', '.htm', '.log', '.rst', '.yaml', '.yml'}:
-            errors.append(f'{name}: unsupported file type. Upload PDF, TXT or DOCX.')
-            continue
-
-        dest = kb.safe_original_path(name)
-        with dest.open('wb') as out:
-            for chunk in uploaded_file.chunks():
-                out.write(chunk)
-
-        title = (request.POST.get('title') or '').strip()[:255] if len(files) == 1 else ''
-        title = title or (os.path.splitext(name)[0] or name)[:255]
-        resource = Resource.objects.create(
-            title=title,
-            author=author,
-            language=language,
-            subject=subject,
-            edition=edition,
-            category=category,
-            is_active=is_active,
-            original_filename=name,
-            relative_path=kb.to_relative(dest),
-            file_size=uploaded_file.size,
-            mime_type=getattr(uploaded_file, 'content_type', '') or '',
-            status='uploaded',
-        )
-        kb.log_event('upload', resource.pk, f'Uploaded {name} ({uploaded_file.size} bytes) as {resource.pk}.')
-        created_ids.append(resource.pk)
-        uploaded.append(resource.to_dict())
-
-    if not created_ids:
-        return JsonResponse({'ok': False, 'error': '; '.join(errors) or 'No valid files.'}, status=400)
-
-    kb.schedule_processing(created_ids, kb_settings)
-    return JsonResponse({
-        'ok': True,
-        'uploaded': uploaded,
-        'errors': errors,
-        'processing': {
-            'background_processing': kb_settings.background_processing,
-            'max_workers': kb_settings.max_workers,
-            'chunk_size': kb_settings.chunk_size,
-            'chunk_overlap': kb_settings.chunk_overlap,
-            'embedding_model': kb_settings.embedding_model,
-            'auto_index_on_upload': kb_settings.auto_index_on_upload,
-        },
-    })
+        boundary = 'madar-' + os.urandom(24).hex()
+        chunks = []
+        for key, value in fields.items():
+            chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode('utf-8'))
+        safe_name = name.replace('"', '_').replace('\r', '_').replace('\n', '_')
+        chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{safe_name}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode('utf-8'))
+        chunks.extend(f.chunks())
+        chunks.append(f'\r\n--{boundary}--\r\n'.encode('ascii'))
+        req = urllib.request.Request(CORE_URL + '/kb/upload', data=b''.join(chunks),
+            headers={'Content-Type': 'multipart/form-data; boundary=' + boundary}, method='POST')
+        try:
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+            uploaded.extend(data.get('uploaded', []))
+        except urllib.error.HTTPError as e:
+            errors.append(f'{name}: Rust upload failed (HTTP {e.code}).')
+        except Exception as e:
+            errors.append(f'{name}: Rust upload outcome uncertain: {e}')
+    return JsonResponse({'ok': bool(uploaded), 'uploaded': uploaded, 'errors': errors,
+                         'error': '; '.join(errors) if not uploaded else ''},
+                        status=200 if uploaded else 400)
 
 
 @require_POST
