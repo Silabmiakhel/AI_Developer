@@ -175,6 +175,13 @@ impl<R: RegistryContract> SharedGraph<R> {
         Ok(())
     }
 
+    /// FN-UEGDI-052: borrow adjacency rows only after validating the graph.
+    #[cfg(test)]
+    pub(super) fn validated_rows(&self) -> Result<impl Iterator<Item=impl Iterator<Item=NodeId> + '_> + '_, &'static str> {
+        self.validate()?;
+        Ok(self.reverse.iter().map(|row| row.iter().copied()))
+    }
+
     pub fn memory_report(&self) -> Result<MemoryReport, &'static str> {
         let (identity_bytes, registry_vector_capacity, registry_map_capacity) =
             self.registry.memory_counts();
