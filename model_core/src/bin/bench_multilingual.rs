@@ -1,5 +1,5 @@
-#[path="../json.rs"] mod json;
-#[path="../faiss.rs"] mod faiss;
+use madar_model_core::json;
+use madar_model_core::faiss;
 use json::Json;
 use faiss::FaissStore;
 use std::{io::{Read,Write},net::TcpStream,time::{Duration,Instant}};
