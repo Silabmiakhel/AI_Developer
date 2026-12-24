@@ -23,3 +23,6 @@ moka = { version = "0.12", features = ["sync"] }
 
 # Atomic publication of immutable resident FAISS snapshots.
 arc-swap = "1.7"
+
+# OS process CPU and resident memory telemetry.
+sysinfo = "0.33"
