@@ -53,7 +53,20 @@ def index(request):
     if page not in PAGES:
         page = 'messages'
     if page == 'deputy':
-        return render(request, 'index.html', {'active_page': page, 'page_title': PAGES[page], 'core_url': CORE_URL})
+        tabs = [('general', 'General'), ('teachers', 'Teachers'), ('learning', 'Learning'),
+                ('memory', 'Memory'), ('capabilities', 'Capabilities'),
+                ('evaluation', 'Evaluation'), ('governance', 'Governance')]
+        tab = request.GET.get('tab', 'general')
+        if tab not in dict(tabs):
+            tab = 'general'
+        response = _rust_kb_proxy('/deputy/settings')
+        data = json.loads(response.content)
+        return render(request, 'index.html', {
+            'active_page': page, 'page_title': PAGES[page], 'core_url': CORE_URL,
+            'deputy_tabs': tabs, 'deputy_tab': tab,
+            'deputy_settings': data.get('settings', {}),
+            'deputy_ready': response.status_code == 200 and data.get('ok', False),
+        })
     kb_settings = KnowledgeBaseSettings.get_current()
     context = {
         'active_page': page,
