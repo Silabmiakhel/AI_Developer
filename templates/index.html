@@ -470,7 +470,12 @@
           <p>Metrics: P50, P95, P99, P99.9, operations/sec, hit rate, process RSS and CPU.</p>
           <code>cargo run --release --bin bench_moka</code>
           <p>Results are emitted as CSV. No benchmark results have been imported into this panel.</p>
-          <h2>Semantic Index Engine</h2><h3>Multilingual Semantic Benchmark</h3>
+          <h2>Semantic Index Engine</h2><h3>Concurrency Benchmark</h3>
+          <p>Isolated atomic swap test: four readers, 4,000 iterations, 100 publications.</p>
+          <p>Optional live test: local core only, 1 / 2 / 4 concurrent clients, two requests per client, 180-second read timeout. Use a test instance; normal chat may write logs.</p>
+          <code>cargo run --release --bin bench_concurrency</code>
+          <p>Live test: append <code>-- --live</code>. CSV results: latency percentiles, throughput, errors and refusals. No results imported.</p>
+          <h3>Multilingual Semantic Benchmark</h3>
           <p>Languages: fa, fa-AF, ar, ps, en. 20 directed cross-language pairs; six positive intents and one unknown intent per pair.</p>
           <p>Metrics: Recall@1, correct and wrong accepted candidates, unknown false accepts, mean search latency.</p>
           <p>Squared L2 threshold: 0.20; minimum margin: 0.10. Uses configured Fast A&amp;Q embedding model via local Rust core.</p>
