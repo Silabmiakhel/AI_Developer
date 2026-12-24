@@ -252,6 +252,24 @@ impl Mysql {
 
     /// Only approved entries with an exact question and currently indexed evidence.
     /// Ambiguous matches are deliberately ignored.
+    pub fn approve_fast_aq(&self, id: &str, reviewer: &str) -> Result<bool, String> {
+        let mut conn = self.conn()?;
+        let mut tx = conn.start_transaction(mysql::TxOpts::default()).map_err(|e| e.to_string())?;
+        let evidence: Option<String> = tx.exec_first("SELECT CAST(evidence_json AS CHAR) FROM fast_aq_entries WHERE id=? AND status='draft' FOR UPDATE", (id,)).map_err(|e| e.to_string())?;
+        let Some(evidence) = evidence else { return Ok(false); };
+        let Some(parsed) = crate::json::Json::parse(&evidence) else { return Ok(false); };
+        let Some(ids) = parsed.as_array() else { return Ok(false); };
+        if ids.is_empty() || reviewer.trim().is_empty() { return Ok(false); }
+        for value in ids {
+            let Some(book_id) = value.as_str() else { return Ok(false); };
+            let found: Option<String> = tx.exec_first("SELECT id FROM knowledge_books WHERE id=? AND status='indexed' AND indexed_at IS NOT NULL FOR UPDATE", (book_id,)).map_err(|e| e.to_string())?;
+            if found.is_none() { return Ok(false); }
+        }
+        tx.exec_drop("UPDATE fast_aq_entries SET status='approved', approved_by=?, approved_at=CURRENT_TIMESTAMP WHERE id=? AND status='draft'", (reviewer, id)).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
     pub fn fast_aq_candidate(&self, question: &str) -> Result<Option<(String, String, String)>, String> {
         let rows: Vec<(String, String, String, String)> = self.conn()?.exec(
             "SELECT id, question, answer, CAST(evidence_json AS CHAR) FROM fast_aq_entries WHERE status='approved' AND approved_at IS NOT NULL AND approved_by IS NOT NULL AND BINARY question = BINARY ? LIMIT 2",
