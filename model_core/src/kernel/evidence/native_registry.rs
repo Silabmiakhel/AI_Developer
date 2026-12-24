@@ -135,3 +135,66 @@ mod graph_tests {
         assert_eq!(build([(a,b),(a,b)],19).err(),Some("payload budget"));
     }
 }
+
+// TEST-UEGDI-028: differential validation against independent transitive closure.
+#[cfg(test)]
+mod differential_tests {
+    use super::*;
+    use super::super::numeric_graph::{SharedGraph, NumericGraph};
+
+    #[test]
+    fn native_and_string_match_independent_closure() {
+        const N: usize = 24;
+        let keys: [NonZeroU64; N] = std::array::from_fn(|i| NonZeroU64::new(u64::MAX-i as u64).unwrap());
+        let names = keys.map(|k| k.to_string());
+        for seed in 1..=16u64 {
+            let mut state = seed;
+            let mut native = SharedGraph::<NativeRegistry>::new(N,N*N,N*8);
+            let mut string = NumericGraph::new(N,N*N,N*20);
+            let mut direct = [[false;N];N];
+            let mut reach = direct;
+            for i in 0..N {
+                native.register(&keys[i]).unwrap();
+                string.register(&names[i]).unwrap();
+            }
+            for step in 0..512 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let a = ((state >> 32) as usize)%N;
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let b = ((state >> 32) as usize)%N;
+                let allowed = a != b && !reach[b][a];
+                assert_eq!(native.connect(&keys[a],&keys[b]).is_ok(),allowed);
+                assert_eq!(string.connect(&names[a],&names[b]).is_ok(),allowed);
+                if allowed {
+                    direct[a][b] = true;
+                    reach = direct;
+                    for k in 0..N { for i in 0..N { for j in 0..N {
+                        reach[i][j] |= reach[i][k] && reach[k][j];
+                    }}}
+                }
+                if step%32 == 0 || step == 511 {
+                    native.validate().unwrap();
+                    string.validate().unwrap();
+                    for root in 0..N {
+                        let expected: std::collections::HashSet<_> = (0..N)
+                            .filter(|&i| i==root || reach[root][i]).map(|i| keys[i]).collect();
+                        assert_eq!(native.affected(&keys[root]),expected);
+                        let actual: std::collections::HashSet<_> = string.affected(&names[root])
+                            .into_iter().map(|s| s.parse::<NonZeroU64>().unwrap()).collect();
+                        assert_eq!(actual,expected);
+                        let order = native.impact_order(&keys[root]).unwrap();
+                        assert_eq!(order.len(),expected.len());
+                        assert_eq!(order.iter().copied().collect::<std::collections::HashSet<_>>(),expected);
+                        for i in 0..N { for j in 0..N {
+                            if direct[i][j] {
+                                if let (Some(x),Some(y)) = (order.iter().position(|k| *k==keys[i]),order.iter().position(|k| *k==keys[j])) {
+                                    assert!(x<y);
+                                }
+                            }
+                        }}
+                    }
+                }
+            }
+        }
+    }
+}
