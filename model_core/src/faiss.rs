@@ -34,6 +34,7 @@ extern "C" {
         distances: *mut f32,
         labels: *mut Idx,
     ) -> c_int;
+    fn faiss_Index_d(index: *const c_void) -> c_int;
     fn faiss_Index_ntotal(index: *mut c_void) -> Idx;
     fn faiss_Index_free(index: *mut c_void);
     fn faiss_get_last_error() -> *const c_char;
@@ -109,6 +110,7 @@ impl FaissStore {
     }
 
     pub fn new_with_kind(dim: usize, kind: IndexKind) -> Result<Self, String> {
+        if dim == 0 || dim > c_int::MAX as usize { return Err("Invalid FAISS dimension".into()); }
         let mut ptr: *mut c_void = ptr::null_mut();
         match kind {
             IndexKind::FlatL2 => {
@@ -139,7 +141,7 @@ impl FaissStore {
     /// Add `vectors` (f32, row-major, `n*dim`) with matching external ids.
     pub fn add(&mut self, vectors: &[f32], ids: &[String]) -> Result<(), String> {
         let n = ids.len();
-        if vectors.len() != n * self.dim {
+        if n.checked_mul(self.dim) != Some(vectors.len()) || vectors.iter().any(|v| !v.is_finite()) {
             return Err(format!(
                 "vector length {} does not match n={} x dim={}",
                 vectors.len(), n, self.dim
@@ -154,7 +156,7 @@ impl FaissStore {
     /// Search `query` (length `dim`) for `k` nearest vectors by squared L2.
     /// Returns `Vec<(external_id, squared_l2_distance)>` sorted ascending.
     pub fn search(&self, query: &[f32], k: usize) -> Result<Vec<(String, f32)>, String> {
-        if query.len() != self.dim {
+        if query.len() != self.dim || query.iter().any(|v| !v.is_finite()) {
             return Err(format!("query length {} does not match dim {}", query.len(), self.dim));
         }
         let ntotal = self.len() as usize;
@@ -175,8 +177,7 @@ impl FaissStore {
         for i in 0..k {
             let label = labels[i];
             if label < 0 { continue; }
-            let id = self.ids.get(label as usize).cloned()
-                .unwrap_or_else(|| format!("row-{}", label));
+            let id = self.ids.get(label as usize).cloned().ok_or("FAISS label missing from ID mapping")?;
             out.push((id, distances[i]));
         }
         Ok(out)
@@ -205,9 +206,13 @@ impl FaissStore {
             unsafe { faiss_Index_free(ptr); }
             return Err(format!("dimension sidecar not found for {}", path.display()));
         }
-        let ids = read_sidecar(path, "ids")
+        let ids: Vec<String> = read_sidecar(path, "ids")
             .unwrap_or_default()
             .lines().filter(|l| !l.is_empty()).map(|s| s.to_string()).collect();
+        if unsafe { faiss_Index_d(ptr) } as usize != dim || unsafe { faiss_Index_ntotal(ptr) } != ids.len() as i64 {
+            unsafe { faiss_Index_free(ptr); }
+            return Err("FAISS native dimension or ID count mismatch".into());
+        }
         Ok(Self { ptr, dim, kind, ids })
     }
 
