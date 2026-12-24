@@ -10,7 +10,10 @@ fn rss() -> u64 {
 }
 fn main() {
     let args:Vec<String>=std::env::args().collect();
-    assert_eq!(args.len(),4,"usage: bench_graph_compare string|numeric tree|chain|layered N");
+    assert!((4..=6).contains(&args.len()),"usage: bench_graph_compare string|numeric tree|chain|layered N [ordered|shuffled] [recovery_interval]");
+    let registration = args.get(4).map(String::as_str).unwrap_or("ordered");
+    assert!(matches!(registration,"ordered"|"shuffled"));
+    let interval:usize = args.get(5).map(|s|s.parse().unwrap()).unwrap_or(0);
     let engine=&args[1];
     let shape=&args[2];
     let n:usize=args[3].parse().unwrap();
@@ -27,6 +30,14 @@ fn main() {
                 else { for a in start-8..start { edges.push((a,b)); } }
             }
             _=>panic!("unknown shape")
+        }
+    }
+    let mut registration_ids:Vec<usize>=(0..n).collect();
+    if registration == "shuffled" {
+        let mut state=42u64;
+        for i in (1..n).rev() {
+            state=state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            registration_ids.swap(i,((state>>32) as usize)%(i+1));
         }
     }
     let before=rss();
@@ -51,6 +62,7 @@ fn main() {
                 if i>0 {o.push(elapsed);}
             }
             a.sort_unstable();o.sort_unstable();
+            println!("registration={},recovery_interval={}",registration,interval);
             println!("engine,shape,nodes,edges,build_us,impact_p50_us,impact_p95_us,order_p50_us,order_p95_us,payload_bytes,rss_before,rss_built,rss_after");
             println!("{},{},{},{},{},{},{},{},{},{},{},{},{}",engine,shape,n,edges.len(),build,a[10],a[19],o[10],o[19],$payload,before,resident,rss());
         }}
@@ -63,7 +75,8 @@ fn main() {
         }
         "numeric"=> {
             let mut g=numeric_graph::NumericGraph::new(n,edges.len(),n*128);
-            for name in &names {g.register(name).unwrap();}
+            g.set_rebuild_interval(interval);
+            for &i in &registration_ids {g.register(&names[i]).unwrap();}
             for &(a,b) in &edges {g.connect(&names[a],&names[b]).unwrap();}
             measure!(g,{let m=g.memory_report().unwrap();m.identity_bytes+m.edge_payload_bytes});
         }
