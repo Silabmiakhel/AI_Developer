@@ -7,6 +7,7 @@ mod deputy;
 mod embedding;
 mod faiss;
 mod fast_aq_semantic;
+mod output_validation;
 mod http;
 mod json;
 mod mysql;
@@ -452,9 +453,25 @@ fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>
     };
     match call_llama_chat(&settings, &model_message, &context, grounded) {
         Ok(reply) => {
+            // Never treat caller-provided context as verified Knowledge Base evidence.
+            let allowed: Vec<usize> = core_sources.iter().enumerate()
+                .filter(|(_, s)| s.get_str("text").map(|t| !t.trim().is_empty()).unwrap_or(false))
+                .map(|(i, _)| i+1).collect();
+            let verifier_addr = std::env::var("MADAR_OUTPUT_VERIFIER_ADDR").unwrap_or_default();
+            let generator_addr = format!("{}:{}", settings.llama_host, settings.llama_port);
+            let accepted = grounded && req.get("sources").is_none() && req.get("context").is_none()
+                && !verifier_addr.trim().is_empty() && verifier_addr != generator_addr
+                && output_validation::verify(&verifier_addr, &message, &reply, &context, &allowed);
+            if !accepted {
+                let _ = db.insert_log(None, "output_validation_rejected", Some("Evidence verification failed or verifier unavailable"));
+                return ("200 OK".into(), ct, format!(
+                    "{{\"ok\":true,\"reply\":{},\"refusal\":true,\"grounded\":true,\"sources\":0,\"public_sources\":[],\"validation\":\"rejected\"}}",
+                    json_string(GROUNDING_REFUSAL)));
+            }
+            let _ = db.insert_log(None, "output_validation_passed", None);
             let pub_json: Vec<String> = sources.iter().map(|s| json_of(s)).collect();
             ("200 OK".into(), ct, format!(
-                "{{\"ok\":true,\"reply\":{},\"refusal\":false,\"grounded\":{},\"sources\":{},\"public_sources\":[{}]}}",
+                "{{\"ok\":true,\"reply\":{},\"refusal\":false,\"grounded\":{},\"sources\":{},\"public_sources\":[{}],\"validation\":\"passed\"}}",
                 json_string(&reply), grounded, source_count, pub_json.join(",")
             ))
         }
