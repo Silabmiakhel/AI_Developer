@@ -7,6 +7,7 @@ mod document;
 mod deputy;
 mod embedding;
 mod faiss;
+#[cfg(test)]
 mod fast_aq_semantic;
 mod fast_aq_index;
 mod benchmark_manager;
