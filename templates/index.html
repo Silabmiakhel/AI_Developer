@@ -443,6 +443,7 @@
         <header class="panel-header"><div><h1 class="chat-title">Fast A&amp;Q</h1><p class="chat-subtitle">Approved question and answer registry</p></div></header>
         <div class="panel-body">
           {% if fast_aq_saved %}<p role="status">Draft saved.</p>{% endif %}
+          {% if fast_aq_duplicate %}<p role="alert">This question and answer already exist in Fast A&amp;Q.</p>{% endif %}
           {% if fast_aq_error %}<p role="alert">Draft could not be saved.</p>{% endif %}
           {% if request.user.is_staff %}
           <details><summary>Add</summary>
