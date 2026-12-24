@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod csr_dense_workspace;
+#[cfg(test)]
 mod csr_traversal;
 #[cfg(test)]
 mod csr_storage;
