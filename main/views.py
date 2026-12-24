@@ -182,82 +182,44 @@ def api_chat(request):
 
 # --- Knowledge Base settings (DB-backed, Model Panel tab) ---
 def api_kb_settings(request):
-    kb_settings = KnowledgeBaseSettings.get_current()
     if request.method == 'GET':
-        return JsonResponse({'ok': True, 'settings': kb_settings.to_dict()})
-
+        response = _rust_kb_proxy('/kb/settings')
+        if response.status_code != 200:
+            return response
+        return JsonResponse({'ok': True, 'settings': json.loads(response.content)})
     if request.method != 'POST':
         return JsonResponse({'ok': False, 'error': 'Method not allowed'}, status=405)
-
     try:
-        payload = json.loads(request.body.decode('utf-8'))
-    except Exception:
+        payload = json.loads(request.body)
+        if not isinstance(payload, dict):
+            raise ValueError()
+    except (ValueError, UnicodeError):
         return JsonResponse({'ok': False, 'error': 'Invalid JSON body'}, status=400)
-
-    errors = {}
-    for field in KB_INT_FIELDS:
-        if field in payload:
-            try:
-                setattr(kb_settings, field, int(payload[field]))
-            except (TypeError, ValueError):
-                errors[field] = 'Must be an integer.'
-    for field in KB_FLOAT_FIELDS:
-        if field in payload:
-            try:
-                setattr(kb_settings, field, float(payload[field]))
-            except (TypeError, ValueError):
-                errors[field] = 'Must be a number.'
-    for field in KB_BOOL_FIELDS:
-        if field in payload:
-            setattr(kb_settings, field, bool(payload[field]))
-    for field in KB_STR_FIELDS:
-        if field in payload:
-            setattr(kb_settings, field, str(payload[field]).strip()[:500])
-    for field, allowed in KB_CHOICE_FIELDS.items():
-        if field in payload:
-            value = str(payload[field])
-            if value not in allowed:
-                errors[field] = f'Invalid choice (allowed: {", ".join(allowed)}).'
-            else:
-                setattr(kb_settings, field, value)
-
-    if errors:
-        return JsonResponse({'ok': False, 'error': 'Invalid settings', 'field_errors': errors}, status=400)
-    try:
-        kb_settings.full_clean()
-    except ValidationError as e:
-        return JsonResponse({'ok': False, 'error': 'Invalid settings', 'field_errors': e.message_dict}, status=400)
-
-    previous = KnowledgeBaseSettings.objects.filter(pk=1).values(*KB_INDEX_FIELDS).first() or {}
-    changed_index = any(str(previous.get(f)) != str(getattr(kb_settings, f)) for f in KB_INDEX_FIELDS)
-    kb_settings.save()
-    kb.log_event('settings', '', 'Updated Knowledge Base settings.' + (' (index-affecting)' if changed_index else ''))
-
-    rebuilt = None
-    if kb_settings.rebuild_index_on_settings_change and changed_index:
-        rebuilt = kb.rebuild_index(kb_settings)
-
-    return JsonResponse({'ok': True, 'settings': kb_settings.to_dict(), 'rebuilt': rebuilt})
+    return _rust_kb_proxy('/kb/settings', 'POST', payload)
 
 
 # --- Knowledge Base resource management ---
 @require_GET
 def api_kb_resources(request):
-    kb_settings = KnowledgeBaseSettings.get_current()
-    return JsonResponse({
-        'ok': True,
-        'resources': [r.to_dict() for r in Resource.objects.all()[:500]],
-        'index': {
-            'version': kb_settings.index_version,
-            'format': kb_settings.index_format,
-            'chunks': KnowledgeChunk.objects.filter(resource__is_active=True, resource__status='indexed').count(),
-            'last_rebuilt_at': kb_settings.last_index_rebuilt_at.isoformat() if kb_settings.last_index_rebuilt_at else None,
-        },
+    response = _rust_kb_proxy('/kb/books')
+    if response.status_code != 200:
+        return response
+    data = json.loads(response.content)
+    if not data.get('ok'):
+        return response
+    resources = [_book_for_ui(b) for b in data['books']]
+    return JsonResponse({'ok': True, 'resources': resources,
+        'index': {'chunks': sum(b.get('chunk_count') or 0 for b in resources)},
         'validity': {
             'stale_answers': AnswerRecord.objects.filter(status='stale').count(),
             'stale_packs': KnowledgePack.objects.filter(status='stale').count(),
-        },
-    })
+        }})
+
+
+def _book_for_ui(book):
+    return {**book, 'id': book['book_id'], 'title': book['book_name'],
+        'chunk_count': book.get('total_chunks'), 'page_count': book.get('total_pages'),
+        'indexed_at': book.get('indexing_date')}
 
 
 @require_POST
@@ -374,14 +336,17 @@ def api_kb_delete(request, resource_id):
 
 @require_GET
 def api_kb_logs(request):
-    return JsonResponse({
-        'ok': True,
-        'logs': [log.to_dict() for log in KnowledgeLog.objects.all()[:100]],
-        'validity': {
-            'stale_answers': AnswerRecord.objects.filter(status='stale').count(),
-            'stale_packs': KnowledgePack.objects.filter(status='stale').count(),
-        },
-    })
+    response = _rust_kb_proxy('/kb/logs')
+    if response.status_code != 200:
+        return response
+    data = json.loads(response.content)
+    for log in data.get('logs', []):
+        log['resource_id'] = log.get('book_id')
+    data['validity'] = {
+        'stale_answers': AnswerRecord.objects.filter(status='stale').count(),
+        'stale_packs': KnowledgePack.objects.filter(status='stale').count(),
+    }
+    return JsonResponse(data)
 
 
 def api_kb_packs(request):
