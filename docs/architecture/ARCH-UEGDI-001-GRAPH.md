@@ -82,3 +82,74 @@ D.1 evidence record; final regression and cleanup gates remain open.
 - User-reported Windows GNU release evidence: c772ed7: 18 passed, 0 failed, 0.54s; b35b3f5: 19 passed, 0 failed, 0.54s; f409e9e: 22 passed, 0 failed, 0.54s. Each exit 0, 34 filtered, 15 warnings. These are targeted evidence tests, not full regression results.
 - Remaining limitations: validation not wired into production persistence or answer flow; no hard RAM cap, recovery failure telemetry, or comprehensive corruption proof. Keep reference code for independent regression and reproducibility. Do not remove future-use code solely because of dead_code warnings.
 - Next: D.2 dependency and cleanup review, D.3 all-target regression, D.4 phase acceptance before MySQL persistence. No database or runtime settings changed in D.1.
+
+
+## D.4 — Phase 1 final engineering record (2026-12-24)
+Status: phase 1 implementation and scoped regression passed; production integration pending. Historical records above remain unchanged. Evidence is user-reported local execution, not independently reproduced by the documentation author.
+
+### Change ledger
+| Commit | Scope |
+|---|---|
+| 6f617ad | FN-UEGDI-021 insert_checked_edge: shared private insertion path; caller checks retained |
+| 9027202, 2fe3386 | Remove unused main/pipeline imports |
+| a9e18e6 | Remove unused private route parameters and update callers |
+| 52a6364 | Remove unused JSON helpers as_i64, get_i64, format_f64_array, format_str_array |
+| 69a773d | Remove unused document chapter_at, heading_at, page_map and BTreeMap import |
+| f1cff8d | Remove unused FAISS is_empty and free indexes_dir; pipeline method retained |
+| 4e4c800 | Remove unused multipart part content_type field and parsing |
+| 0129361 | Remove unused benchmark Row.dim |
+| 4893915, 861486f, 84763bf, cb9ea73, 5e3027d, ebfe655 | Extract FAISS independent validation helpers and restrict production module to tests |
+| 3267dd4 | Restrict fast_aq_semantic module to tests |
+| 44987d3, 327f2ff | Shared lib.rs exposes faiss, json, fast_aq_snapshot; main consumes library |
+| e28ee9f, 65ae7c5, 557c60b, 51854d1, 7368d4e | Migrate five benchmarks to shared library |
+| 15492ec, 4cb4ae7, eb03efc | Separate deterministic vector generator into faiss/test_vectors.rs |
+| 748b92a | Validate graph comparison after timed samples and final RSS capture, before CSV publication |
+| 4ef7536, ed71255 | Centralize reference graph constructors; explicit unchanged usize::MAX budget in comparison |
+| 4dc8134 | Scheduler atomic fetch_update replaced with try_update; ordering and permit policy retained |
+
+### Engineering registry additions
+- TECH-UEGDI-007: Cargo shared library and binary targets, package madar-model-core, edition 2021. https://doc.rust-lang.org/cargo/reference/cargo-targets.html
+- TECH-UEGDI-008: AtomicUsize::try_update; AcqRel success and Acquire failure ordering retained; RAII Permit releases capacity. https://doc.rust-lang.org/std/sync/atomic/struct.AtomicUsize.html#method.try_update
+- TECH-UEGDI-009: FAISS native static bindings and independent Rust squared-L2 reference; https://github.com/facebookresearch/faiss
+- FN-UEGDI-022: benchmark structural validation gate (existing validate methods, no new graph algorithm).
+- FN-UEGDI-023: reference graph constructor initialization shared by new and with_identity_budget.
+- RULE-UEGDI-010: invalid benchmark graph must not publish successful CSV; validation outside recorded samples, but counts toward process timeout.
+- RULE-UEGDI-011: preserve approved future-use capabilities; no blanket allow(dead_code).
+- TEST-UEGDI-022: final all-library/all-binary scoped regression.
+- Existing deterministic_vectors and reference_exact_l2 algorithms unchanged by extraction; no new production settings introduced.
+- References above are official documentation links for traceability; not independently fetched during this record.
+
+### Post-validation benchmark (748b92a)
+User-reported ordered tree, 1000 nodes, 999 edges, recovery interval 0; microseconds and bytes:
+```csv
+engine,build_us,impact_p50_us,impact_p95_us,order_p50_us,order_p95_us,payload_bytes,rss_before,rss_built,rss_after
+string,6243,542,676,1358,1525,255872,10694656,12546048,13668352
+numeric,1606,354,385,409,542,131996,10768384,13082624,13049856
+bulk,1149,273,347,289,359,131996,10727424,12623872,13176832
+```
+All three modes completed. Bulk build 5.43x faster than string in this single run; logical payload 48.41% smaller. Not a general speed or RAM guarantee.
+
+### Final regression (4dc8134)
+Environment: Windows GNU x86_64; rustc 1.100.1 (20ddd0171 2026-11-25), cargo 1.100.1 (3acc79c0c 2026-11-05), stable-x86_64-pc-windows-gnu. No declared rust-version in Cargo.toml; older compiler compatibility unverified.
+```powershell
+cargo check --all-targets --target x86_64-pc-windows-gnu
+cargo test --release --target x86_64-pc-windows-gnu --lib --bins -- --skip mysql::tests::mysql_connects_and_init_schema
+```
+Check: exit 0, 0.93s, main binary 14 dead-code warnings (UEGDI 7, CISC 5, CCVCE 2), no benchmark or deprecated API warnings. Initial main count 33; reduction 19/33 = 57.58%, not a measured performance improvement.
+Final test: exit 0, 84 passed, 0 failed, 1 filtered. Cargo release finish 0.28s (incremental). 
+| Target | Passed | Reported test seconds |
+|---|---:|---:|
+| lib | 7 | 0.02 |
+| bench_concurrency | 0 | 0.00 |
+| bench_evidence_graph | 5 | 0.04 |
+| bench_faiss | 0 | 0.00 |
+| bench_fast_aq | 1 | 0.00 |
+| bench_graph_compare | 21 | 0.51 |
+| bench_moka | 2 | 0.10 |
+| bench_multilingual | 0 | 0.00 |
+| bench_snapshot | 0 | 0.00 |
+| main | 48 | 0.50 |
+Sum of reported suite times 1.17s, not wall time. Counts are test executions, not unique tests. Previous 119 executions reduced by 35 through removal of repeated FAISS test compilation across six consumers and central execution in lib. Zero-test targets compiled but their main benchmark workloads were not exercised by cargo test. Dedicated scheduler tests 3/3, including 8 threads x 1000 attempts; reference graph 5/5; graph comparison 21/21. No claim of exhaustive concurrency proof.
+
+### Acceptance and deferred gates
+Phase 1 scoped engine implementation, reference isolation, comparative benchmarks, structural checks and regression accepted on supplied logs. NumericGraph remains production candidate, not live persistence. No database migration/deletion in this cleanup. MySQL schema test deliberately excluded; run only with isolated test database. No hard RAM guarantee, recovery failure telemetry, full live benchmark suite, full hardware profile, production SLA, or old-toolchain verification. Website settings for graph budgets, automatic recovery (default off), interval, rank memory, validation/rebuild/impact/benchmark controls and telemetry remain pending with operational integration. Do not expose inactive controls as functional. Phase 2 durable MySQL persistence requires separate implementation and validation; no later architecture started by this documentation change.
