@@ -12,6 +12,8 @@
     <p class="settings-note">Read-only initial configuration. Training and editable settings are not implemented yet.</p>
     {% if deputy_tab == 'general' %}
     <h2>General Settings</h2>
+    <h3>UCEC — Shared Core Policy</h3>
+    {% if kernel_status.ok %}<p>Policy version: {{ kernel_status.policy_version }}</p><p>Rejected: {{ kernel_status.rejected }} | Grounded: {{ kernel_status.grounded }} | Candidate route: {{ kernel_status.candidate }}</p><p>Adaptive cost planner: not implemented. Counters reset on core restart.</p>{% else %}<p>Kernel telemetry unavailable.</p>{% endif %}
     <p>Enabled: {{ deputy_settings.enabled|yesno:"Yes,No,Unknown" }}</p>
     <p>Status: {{ deputy_settings.status }}</p>
     {% elif deputy_tab == 'teachers' %}
