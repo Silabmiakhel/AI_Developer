@@ -7,3 +7,5 @@ pub mod relation_kind;
 pub mod edge;
 
 pub mod compatibility;
+
+pub mod id_adapter;
