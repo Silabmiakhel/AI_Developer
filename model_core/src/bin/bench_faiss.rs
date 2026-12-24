@@ -4,8 +4,7 @@
 //! pure-Rust exact squared-L2 reference, and peak process working set.
 //! Run: cargo run --release --target x86_64-pc-windows-gnu --bin bench_faiss
 
-#[path = "../faiss.rs"]
-mod faiss;
+use madar_model_core::faiss;
 
 use faiss::{FaissStore, IndexKind};
 #[path = "../faiss/validation.rs"]
