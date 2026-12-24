@@ -229,3 +229,54 @@ mod tests {
         gate.validate().unwrap();
     }
 }
+
+#[cfg(test)]
+mod dense_regression {
+    use super::*;
+    use super::super::relation_kind::RelationKind;
+
+    // TEST-UEGDI-032: heterogeneous types, shuffled durable keys, both build paths.
+    #[test]
+    fn mixed_kind_paths_preserve_identity_and_dependencies() {
+        let kinds = [NodeKind::Book, NodeKind::Chunk, NodeKind::Evidence,
+            NodeKind::Claim, NodeKind::Experience, NodeKind::Skill, NodeKind::Capability];
+        let keys = [u64::MAX, 1, 900, 2, 77, 3, 42];
+        let records: Vec<_> = keys.into_iter().zip(kinds).map(|(key, kind)|
+            (PersistentNodeId::new(key).unwrap(), kind)).collect();
+        let mut relations = Vec::new();
+        for i in 0..5 {
+            relations.push(GraphEdge::new(records[i].0, records[i+1].0,
+                RelationKind::DerivedFrom).unwrap());
+        }
+        relations.push(GraphEdge::new(records[6].0, records[5].0, RelationKind::Requires).unwrap());
+        relations.push(GraphEdge::new(records[5].0, records[0].0, RelationKind::RelatedTo).unwrap());
+        relations.push(relations[0]);
+        let mut incremental = DependencyGate::new(7, 6, 56, 80);
+        for &(id, kind) in records.iter().rev() { incremental.register(id, kind).unwrap(); }
+        for &edge in &relations { incremental.admit(edge).unwrap(); }
+        let bulk = DependencyGate::from_batch(7, 6, 56, 80, &records, &relations).unwrap();
+        for gate in [&incremental, &bulk] {
+            gate.validate().unwrap();
+            assert_eq!(gate.graph.memory_report().unwrap().edges, 6);
+            for &(id, kind) in &records { assert_eq!(gate.kind_of(id), Some(kind)); }
+        }
+        for &(id, _) in &records {
+            assert_eq!(incremental.graph.affected(id.as_nonzero()), bulk.graph.affected(id.as_nonzero()));
+        }
+        assert_eq!(bulk.graph.affected(records[0].0.as_nonzero()).len(), 6);
+        assert_eq!(bulk.graph.affected(records[6].0.as_nonzero()).len(), 2);
+    }
+
+    #[test]
+    fn rejected_registration_does_not_shift_next_dense_slot() {
+        let a = PersistentNodeId::new(1).unwrap();
+        let b = PersistentNodeId::new(u64::MAX).unwrap();
+        let mut gate = DependencyGate::new(2, 0, 16, 16);
+        gate.register(a, NodeKind::Book).unwrap();
+        assert_eq!(gate.register(a, NodeKind::Claim), Err("node kind conflict"));
+        gate.register(b, NodeKind::Capability).unwrap();
+        assert_eq!(gate.graph.dense_id(b.as_nonzero()).unwrap().index(), 1);
+        assert_eq!(gate.kind_of(b), Some(NodeKind::Capability));
+        gate.validate().unwrap();
+    }
+}
