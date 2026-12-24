@@ -101,6 +101,9 @@ pub struct FaissStore {
     ids: Vec<String>,
 }
 
+// SAFETY: uniquely owned CPU index; mutation requires &mut self; Drop runs once.
+// Shared operations are read-only CPU searches/serialization. No GPU indexes.
+// Native CPU search concurrency contract: FAISS Threads-and-asynchronous-calls.
 unsafe impl Send for FaissStore {}
 unsafe impl Sync for FaissStore {}
 
@@ -148,8 +151,11 @@ impl FaissStore {
             ));
         }
         if n == 0 { return Ok(()); }
+        if n > Idx::MAX as usize { return Err("Too many vectors".into()); }
+        self.ids.try_reserve(n).map_err(|e| e.to_string())?;
+        let owned_ids = ids.to_vec();
         faiss_check(unsafe { faiss_Index_add(self.ptr, n as Idx, vectors.as_ptr()) }, "Index_add")?;
-        self.ids.extend_from_slice(ids);
+        self.ids.extend(owned_ids);
         Ok(())
     }
 
@@ -159,7 +165,8 @@ impl FaissStore {
         if query.len() != self.dim || query.iter().any(|v| !v.is_finite()) {
             return Err(format!("query length {} does not match dim {}", query.len(), self.dim));
         }
-        let ntotal = self.len() as usize;
+        let ntotal = usize::try_from(self.len()).map_err(|_| "Invalid native count")?;
+        if ntotal != self.ids.len() { return Err("Native count mismatch".into()); }
         if ntotal == 0 || k == 0 { return Ok(Vec::new()); }
         let k = k.min(ntotal);
         let mut distances = vec![0.0f32; k];
@@ -178,6 +185,7 @@ impl FaissStore {
             let label = labels[i];
             if label < 0 { continue; }
             let id = self.ids.get(label as usize).cloned().ok_or("FAISS label missing from ID mapping")?;
+            if !distances[i].is_finite() { return Err("Non-finite native distance".into()); }
             out.push((id, distances[i]));
         }
         Ok(out)
@@ -411,5 +419,36 @@ mod tests {
             let p = if ext.is_empty() { tmp.clone() } else { tmp.with_extension(ext) };
             let _ = std::fs::remove_file(p);
         }
+    }
+}
+
+#[cfg(test)]
+mod safety_regression {
+    use super::*;
+    #[test]
+    fn invalid_inputs_preserve_index() {
+        assert!(FaissStore::new(0).is_err());
+        let mut f=FaissStore::new(2).unwrap();
+        assert!(f.add(&[f32::NAN,0.], &["bad".into()]).is_err());
+        assert!(f.add(&[1.], &["bad".into()]).is_err());
+        assert_eq!(f.len(),0);
+        f.add(&[1.,0.], &["good".into()]).unwrap();
+        assert!(f.search(&[f32::INFINITY,0.],1).is_err());
+        assert_eq!(f.search(&[1.,0.],1).unwrap()[0].0,"good");
+    }
+    #[test]
+    fn concurrent_cpu_readers() {
+        let mut f=FaissStore::new(2).unwrap();
+        f.add(&[1.,0.,0.,1.], &["a".into(),"b".into()]).unwrap();
+        let f=std::sync::Arc::new(f);
+        let barrier=std::sync::Arc::new(std::sync::Barrier::new(4));
+        let threads:Vec<_>=(0..4).map(|_| {
+            let f=f.clone(); let b=barrier.clone();
+            std::thread::spawn(move || { b.wait(); for _ in 0..250 {
+                assert_eq!(f.search(&[1.,0.],1).unwrap()[0].0,"a");
+                assert_eq!(f.search(&[0.,1.],1).unwrap()[0].0,"b");
+            } })
+        }).collect();
+        for t in threads {t.join().unwrap();}
     }
 }
