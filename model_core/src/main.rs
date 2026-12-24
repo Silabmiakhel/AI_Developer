@@ -170,6 +170,21 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
     };
 
     match (method, path) {
+        ("POST", "/fast-aq/drafts") => {
+            let Some(root) = Json::parse(&body_str) else { return err_json("400 Bad Request", "Invalid JSON"); };
+            let question = root.get_str("question").unwrap_or("").trim();
+            let answer = root.get_str("answer").unwrap_or("").trim();
+            let language = root.get_str("language").unwrap_or("und");
+            if question.is_empty() || answer.is_empty() || question.len() > 16000 || answer.len() > 1000000 || !matches!(language, "fa" | "fa-AF" | "ar" | "ps" | "en" | "und") {
+                return err_json("400 Bad Request", "Invalid question, answer or language");
+            }
+            let sources = root.get_array("source_ids").map(|items| items.iter().filter_map(|v| v.as_str()).map(json_string).collect::<Vec<_>>().join(",")).unwrap_or_default();
+            let evidence = format!("[{}]", sources);
+            match db.insert_fast_aq_draft(question, answer, language, &evidence) {
+                Ok(id) => ("201 Created".into(), ct, format!("{{\"ok\":true,\"id\":{},\"status\":\"draft\"}}", json_string(&id))),
+                Err(_) => err_json("500 Internal Server Error", "Could not save draft"),
+            }
+        }
         ("GET", "/health") => {
             let mut st = state.lock().unwrap();
             let llama_ok = llama_health(&st.settings);
