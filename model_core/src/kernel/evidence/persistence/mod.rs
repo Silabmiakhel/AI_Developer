@@ -5,3 +5,5 @@ pub mod logical_key;
 pub mod relation_kind;
 
 pub mod edge;
+
+pub mod compatibility;
