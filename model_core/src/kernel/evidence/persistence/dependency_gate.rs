@@ -1,5 +1,5 @@
 //! FN-UEGDI-035: typed dependency admission over the shared DAG engine.
-use std::collections::HashMap;
+use super::dense_kind_store::DenseKindStore;
 use super::{compatibility, edge::GraphEdge,
     node_id::PersistentNodeId, node_kind::NodeKind};
 use super::super::{numeric_graph::SharedGraph, native_registry::NativeRegistry};
@@ -7,14 +7,14 @@ type NativeGraph = SharedGraph<NativeRegistry>;
 
 pub struct DependencyGate {
     graph: NativeGraph,
-    kinds: HashMap<PersistentNodeId, NodeKind>,
+    kinds: DenseKindStore,
 }
 
 impl DependencyGate {
     pub fn new(nodes: usize, edges: usize, identity_bytes: usize, payload_bytes: usize) -> Self {
         Self {
             graph: NativeGraph::with_payload_budget(nodes, edges, identity_bytes, payload_bytes),
-            kinds: HashMap::new(),
+            kinds: DenseKindStore::default(),
         }
     }
 
@@ -24,51 +24,49 @@ impl DependencyGate {
         nodes: usize, edges: usize, identity_bytes: usize, payload_bytes: usize,
         records: &[(PersistentNodeId, NodeKind)], relations: &[GraphEdge],
     ) -> Result<Self, &'static str> {
-        let mut kinds = HashMap::new();
-        for &(id, kind) in records {
-            if let Some(existing) = kinds.get(&id) {
-                if *existing != kind { return Err("node kind conflict"); }
-                continue;
-            }
-            if kinds.len() >= nodes { return Err("node capacity"); }
-            kinds.try_reserve(1).map_err(|_| "allocation")?;
-            kinds.insert(id, kind);
-        }
-        for edge in relations {
-            let source = *kinds.get(&edge.source()).ok_or("unknown source")?;
-            let target = *kinds.get(&edge.target()).ok_or("unknown target")?;
-            if !compatibility::allows(source, target, edge.kind()) {
-                return Err("incompatible endpoints");
-            }
-        }
-        let graph = NativeGraph::build_batch(nodes, edges, identity_bytes, payload_bytes,
-            kinds.keys().copied(),
-            relations.iter().filter(|e| e.kind().is_computational()).map(|e|
-                (e.source(), e.target())),
-            PersistentNodeId::as_nonzero, PersistentNodeId::as_nonzero, PersistentNodeId::as_nonzero)?;
-        let gate = Self { graph, kinds };
+        let mut gate = Self::new(nodes, edges, identity_bytes, payload_bytes);
+        for &(id, kind) in records { gate.register(id, kind)?; }
+        for &edge in relations { gate.check_endpoints(edge)?; }
+        gate.graph.finish_batch(
+            relations.iter().filter(|e| e.kind().is_computational())
+                .map(|e| (e.source(), e.target())),
+            PersistentNodeId::as_nonzero, PersistentNodeId::as_nonzero)?;
         gate.validate()?;
         Ok(gate)
     }
 
+    // FN-UEGDI-045: reserve metadata before graph mutation.
     pub fn register(&mut self, id: PersistentNodeId, kind: NodeKind) -> Result<(), &'static str> {
-        if let Some(existing) = self.kinds.get(&id) {
-            return if *existing == kind { Ok(()) } else { Err("node kind conflict") };
+        if let Some(slot) = self.graph.dense_id(id.as_nonzero()) {
+            let existing = self.kinds.get(slot).ok_or("node kind cardinality")?;
+            return if existing == kind { Ok(()) } else { Err("node kind conflict") };
         }
-        self.kinds.try_reserve(1).map_err(|_| "allocation")?;
+        if self.graph.node_count() != self.kinds.len() {
+            return Err("node kind cardinality");
+        }
+        self.kinds.reserve_next()?;
         self.graph.register(id.as_nonzero())?;
-        self.kinds.insert(id, kind);
+        self.kinds.push_reserved(kind);
+        Ok(())
+    }
+
+    fn kind_of(&self, id: PersistentNodeId) -> Option<NodeKind> {
+        self.graph.dense_id(id.as_nonzero()).and_then(|slot| self.kinds.get(slot))
+    }
+
+    fn check_endpoints(&self, edge: GraphEdge) -> Result<(), &'static str> {
+        let source = self.kind_of(edge.source()).ok_or("unknown source")?;
+        let target = self.kind_of(edge.target()).ok_or("unknown target")?;
+        if !compatibility::allows(source, target, edge.kind()) {
+            return Err("incompatible endpoints");
+        }
         Ok(())
     }
 
     /// Returns true for admitted computational dependencies (including duplicates).
     /// False means a compatible semantic edge was excluded, not persisted.
     pub fn admit(&mut self, edge: GraphEdge) -> Result<bool, &'static str> {
-        let source = *self.kinds.get(&edge.source()).ok_or("unknown source")?;
-        let target = *self.kinds.get(&edge.target()).ok_or("unknown target")?;
-        if !compatibility::allows(source, target, edge.kind()) {
-            return Err("incompatible endpoints");
-        }
+        self.check_endpoints(edge)?;
         if !edge.kind().is_computational() { return Ok(false); }
         self.graph.connect(edge.source().as_nonzero(),
             edge.target().as_nonzero())?;
@@ -77,7 +75,7 @@ impl DependencyGate {
 
     pub fn validate(&self) -> Result<(), &'static str> {
         self.graph.validate()?;
-        if self.graph.memory_report()?.nodes != self.kinds.len() {
+        if self.graph.node_count() != self.kinds.len() {
             return Err("node kind cardinality");
         }
         Ok(())
@@ -138,6 +136,28 @@ mod tests {
                     builds[mode][2],validations[mode][2],identity,edge,capacity);
             }
         }
+    }
+
+    #[test]
+    fn dense_gate_registration_is_atomic() {
+        let mut gate = DependencyGate::new(3, 1, 16, 20);
+        gate.register(id(u64::MAX), NodeKind::Book).unwrap();
+        gate.register(id(1), NodeKind::Chunk).unwrap();
+        gate.register(id(1), NodeKind::Chunk).unwrap();
+        assert_eq!(gate.register(id(1), NodeKind::Skill), Err("node kind conflict"));
+        assert!(gate.register(id(2), NodeKind::Skill).is_err());
+        assert_eq!(gate.kind_of(id(2)), None);
+        assert_eq!(gate.kinds.len(), 2);
+        assert_eq!(gate.kind_of(id(u64::MAX)), Some(NodeKind::Book));
+        gate.validate().unwrap();
+        let records = [(id(u64::MAX), NodeKind::Book), (id(1), NodeKind::Chunk),
+            (id(1), NodeKind::Chunk)];
+        let bulk = DependencyGate::from_batch(3,1,16,20,&records,
+            &[edge(u64::MAX,1,RelationKind::DerivedFrom)]).unwrap();
+        assert_eq!(bulk.kind_of(id(1)), Some(NodeKind::Chunk));
+        assert_eq!(bulk.kind_of(id(u64::MAX)), Some(NodeKind::Book));
+        assert_eq!(bulk.kinds.len(), 2);
+        bulk.validate().unwrap();
     }
 
     #[test]
