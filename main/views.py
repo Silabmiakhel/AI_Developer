@@ -59,6 +59,7 @@ def index(request):
         if request.POST.get('action') == 'benchmark':
             response = _rust_kb_proxy('/fast-aq/benchmarks', 'POST', {
                 'action': 'start', 'kind': request.POST.get('kind', ''),
+                'reviewer': request.user.get_username(),
                 'token': os.environ.get('MADAR_FAST_AQ_ADMIN_TOKEN', ''),
             })
             return _fast_aq_page(request, error=response.status_code != 202)
