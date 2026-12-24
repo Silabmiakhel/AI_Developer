@@ -60,7 +60,6 @@ fn peak_working_set_mb() -> f64 {
 
 struct Row {
     n: usize,
-    dim: usize,
     kind: String,
     add_ms: f64,
     mean_query_ms: f64,
@@ -114,7 +113,7 @@ fn run_case(n: usize, dim: usize, kind: IndexKind, queries: &[Vec<f32>]) -> Row 
              total_query_ms / queries.len() as f64, k, recall, max_dist_err);
 
     Row {
-        n, dim, kind: kind.as_str(),
+        n, kind: kind.as_str(),
         add_ms,
         mean_query_ms: total_query_ms / queries.len() as f64,
         recall_at_10: recall,
