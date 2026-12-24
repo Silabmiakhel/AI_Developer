@@ -19,6 +19,10 @@ impl IdentityRegistry {
     pub fn new(limit: usize, budget: usize) -> Self {
         Self { by_name: HashMap::new(), names: Vec::new(), limit, budget, bytes: 0 }
     }
+    pub(super) fn memory_counts(&self) -> (usize, usize, usize) {
+        (self.bytes, self.names.capacity(), self.by_name.capacity())
+    }
+
     pub fn lookup(&self, name: &str) -> Option<NodeId> {
         self.by_name.get(name).copied()
     }
