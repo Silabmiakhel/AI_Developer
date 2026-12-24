@@ -3,6 +3,10 @@ use blake2::{Blake2b512, Digest};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use arc_swap::ArcSwapOption;
+use crate::fast_aq_snapshot;
+static SNAPSHOT_HITS: AtomicU64 = AtomicU64::new(0);
+static SNAPSHOT_SAVE_ERRORS: AtomicU64 = AtomicU64::new(0);
+pub fn snapshot_stats() -> (u64,u64) { (SNAPSHOT_HITS.load(Ordering::Relaxed), SNAPSHOT_SAVE_ERRORS.load(Ordering::Relaxed)) }
 use std::time::{Instant, Duration};
 
 struct Resident { key: String, generation: u64, built: Instant, index: FaissStore }
@@ -45,7 +49,11 @@ where F: Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> {
             if GENERATION.load(Ordering::Acquire) == generation { cache().store(None); }
             return None;
         }
-        let mut index: Option<FaissStore> = None;
+        let snapshot_key = fast_aq_snapshot::fingerprint(&key, &questions);
+        let mut index = fast_aq_snapshot::load(&snapshot_key, &questions);
+        if index.is_some() {
+            SNAPSHOT_HITS.fetch_add(1, Ordering::Relaxed);
+        } else {
         for q in questions {
             let qkey = hash(&q);
             let cached = db.fast_aq_vector(&key, &qkey).ok()?;
@@ -61,6 +69,12 @@ where F: Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> {
             };
             if index.is_none() { index = Some(FaissStore::new(v.len()).ok()?); }
             index.as_mut()?.add(&v, &[q]).ok()?;
+        }
+        if let Some(ref built) = index {
+            if fast_aq_snapshot::save(&snapshot_key, built).is_err() {
+                SNAPSHOT_SAVE_ERRORS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         }
         let next = Arc::new(Resident { key: key.clone(), generation, built: Instant::now(), index: index? });
         let _publish = PUBLISH.lock().ok()?;
