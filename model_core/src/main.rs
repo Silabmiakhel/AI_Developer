@@ -8,6 +8,7 @@ mod embedding;
 mod faiss;
 mod fast_aq_semantic;
 mod fast_aq_index;
+mod fast_aq_exact;
 mod output_validation;
 mod http;
 mod json;
@@ -174,7 +175,8 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
 
     match (method, path) {
         ("GET", "/fast-aq/index-status") => {
-            ("200 OK".into(), ct, format!("{{\"ok\":true,\"resident_vectors\":{},\"index_type\":\"IndexFlatL2\",\"refresh_seconds\":30}}", fast_aq_index::count()))
+            let (exact_entries, exact_hits, exact_misses) = fast_aq_exact::stats();
+            ("200 OK".into(), ct, format!("{{\"ok\":true,\"resident_vectors\":{},\"index_type\":\"IndexFlatL2\",\"refresh_seconds\":30,\"exact_entries\":{},\"exact_hits\":{},\"exact_misses\":{}}}", fast_aq_index::count(), exact_entries, exact_hits, exact_misses))
         }
         ("GET", "/fast-aq/settings") => {
             match fast_aq_ratio(&db) {
@@ -203,7 +205,7 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
                 return err_json("403 Forbidden", "Approval authorization required");
             }
             match db.approve_fast_aq(root.get_str("id").unwrap_or(""), root.get_str("reviewer").unwrap_or("")) {
-                Ok(true) => { fast_aq_index::invalidate(); ("200 OK".into(), ct, "{\"ok\":true}".into()) },
+                Ok(true) => { fast_aq_index::invalidate(); fast_aq_exact::invalidate(); ("200 OK".into(), ct, "{\"ok\":true}".into()) },
                 Ok(false) => err_json("409 Conflict", "Draft or indexed evidence unavailable"),
                 Err(_) => err_json("500 Internal Server Error", "Approval failed"),
             }
@@ -389,7 +391,7 @@ fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>
     // Fast A&Q is checked before retrieval. Never use drafts or caller-supplied evidence.
     let ratio = fast_aq_ratio(&db).unwrap_or(0);
     let fast_candidate = if ratio > 0 && grounded && req.get("sources").is_none() && req.get("context").is_none() {
-        db.fast_aq_candidate(&message).unwrap_or(None).or_else(|| semantic_fast_aq(&message, &db, state))
+        fast_aq_exact::lookup(&db, &message).unwrap_or(None).or_else(|| semantic_fast_aq(&message, &db, state))
     } else { None };
 
     // Rust owns retrieval as well: if Django did not supply `sources`, search MySQL+FAISS here.
