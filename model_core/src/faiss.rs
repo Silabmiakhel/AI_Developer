@@ -4,7 +4,7 @@
 //! and approximate `IndexHNSWFlat` (via `faiss_index_factory("HNSW<M>,Flat")`).
 //! Persists FAISS index + id mapping + metadata under `resources/indexes/<id>.*`.
 
-use std::ffi::{c_char, c_int, CString};
+use std::ffi::{c_char, c_int, CStr, CString};
 use std::os::raw::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -84,9 +84,10 @@ fn faiss_check(rc: c_int, op: &str) -> Result<(), String> {
     let msg = if err_ptr.is_null() {
         "unknown faiss error".to_string()
     } else {
-        unsafe { CString::from_raw(err_ptr as *mut c_char) }
+        // FAISS owns this error buffer; borrow and copy it without freeing it.
+        unsafe { CStr::from_ptr(err_ptr) }
             .to_string_lossy()
-            .to_string()
+            .into_owned()
     };
     Err(format!("faiss {} failed (code {}): {}", op, rc, msg))
 }
@@ -157,7 +158,7 @@ impl FaissStore {
             return Err(format!("query length {} does not match dim {}", query.len(), self.dim));
         }
         let ntotal = self.len() as usize;
-        if ntotal == 0 { return Ok(Vec::new()); }
+        if ntotal == 0 || k == 0 { return Ok(Vec::new()); }
         let k = k.min(ntotal);
         let mut distances = vec![0.0f32; k];
         let mut labels = vec![0i64; k];
@@ -291,6 +292,21 @@ mod tests {
 
     fn approx_eq(a: f32, b: f32) -> bool {
         (a - b).abs() <= 1e-3 * (1.0 + a.abs().max(b.abs()))
+    }
+
+    #[test]
+    fn repeated_native_errors_do_not_take_ownership() {
+        let mut store = FaissStore::new(2).expect("create index");
+        let missing = std::env::temp_dir().join(format!(
+            "madar_missing_faiss_{}_{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        )).join("missing.index");
+        for _ in 0..3 {
+            assert!(FaissStore::load(&missing).is_err());
+        }
+        store.add(&[1.0, 2.0], &["a".into()]).unwrap();
+        assert!(store.search(&[1.0, 2.0], 0).unwrap().is_empty());
+        assert_eq!(store.search(&[1.0, 2.0], 1).unwrap()[0].0, "a");
     }
 
     #[test]
