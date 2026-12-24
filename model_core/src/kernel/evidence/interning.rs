@@ -23,6 +23,22 @@ impl IdentityRegistry {
         (self.bytes, self.names.capacity(), self.by_name.capacity())
     }
 
+    /// Verify the bidirectional identity mapping and logical byte accounting.
+    pub(super) fn validate(&self) -> Result<usize, &'static str> {
+        if self.names.len() > self.limit { return Err("node capacity"); }
+        if self.names.len() != self.by_name.len() { return Err("registry cardinality"); }
+        let mut bytes = 0usize;
+        for (index, name) in self.names.iter().enumerate() {
+            if name.is_empty() || name.len() > 128 { return Err("invalid identity"); }
+            let id = NodeId(u32::try_from(index).map_err(|_| "id capacity")?);
+            if self.lookup(name.as_ref()) != Some(id) { return Err("registry mapping"); }
+            bytes = bytes.checked_add(name.len()).ok_or("byte overflow")?;
+        }
+        if bytes != self.bytes { return Err("identity accounting"); }
+        if bytes > self.budget { return Err("identity budget"); }
+        Ok(self.names.len())
+    }
+
     pub fn lookup(&self, name: &str) -> Option<NodeId> {
         self.by_name.get(name).copied()
     }
@@ -49,6 +65,28 @@ impl IdentityRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registry_validation_detects_inconsistency() {
+        let mut r = IdentityRegistry::new(2, 8);
+        assert_eq!(r.validate(), Ok(0));
+        r.intern("a").unwrap();
+        r.intern("bb").unwrap();
+        assert_eq!(r.validate(), Ok(2));
+        r.bytes += 1;
+        assert_eq!(r.validate(), Err("identity accounting"));
+        r.bytes -= 1;
+        r.budget = 2;
+        assert_eq!(r.validate(), Err("identity budget"));
+        r.budget = 8;
+        r.limit = 1;
+        assert_eq!(r.validate(), Err("node capacity"));
+        r.limit = 2;
+        r.by_name.insert(Arc::from("a"), NodeId(1));
+        assert_eq!(r.validate(), Err("registry mapping"));
+        r.by_name.remove("a");
+        assert_eq!(r.validate(), Err("registry cardinality"));
+    }
+
     #[test]
     fn stable_roundtrip_and_limits() {
         let mut r = IdentityRegistry::new(2, 3);
