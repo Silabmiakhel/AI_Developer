@@ -428,10 +428,7 @@ fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>
 
     // Rust owns retrieval as well: if Django did not supply `sources`, search MySQL+FAISS here.
     let retrieval_start = std::time::Instant::now();
-    let (sources, core_sources) = if req.get("sources").is_some() {
-        let src = req.get_array("sources").map(|v| v.as_slice()).unwrap_or(&[]);
-        (src.to_vec(), src.to_vec())
-    } else {
+    let (sources, core_sources) = {
         let embedder = make_embedder(state);
         match kb.search(&message, embedder.as_ref()) {
             Ok(hits) => {
@@ -464,10 +461,9 @@ fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>
         }
     };
 
-    let context = build_context(&core_sources, req.get_str("context").unwrap_or(""));
-    let source_count = core_sources.iter()
-        .filter(|s| s.get_str("text").map(|t| !t.trim().is_empty()).unwrap_or(false))
-        .count();
+    let packet = kernel::context::assemble(&core_sources);
+    let context = packet.text;
+    let source_count = packet.allowed.len();
     kernel::observe_evidence(source_count, context.len(), structural_signal, retrieval_start.elapsed().as_micros().min(u64::MAX as u128) as u64);
     if grounded && context.is_empty() {
         return ("200 OK".into(), ct, format!(
@@ -494,9 +490,7 @@ fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>
     match call_llama_chat(&settings, &model_message, &context, grounded) {
         Ok(reply) => {
             // Never treat caller-provided context as verified Knowledge Base evidence.
-            let allowed: Vec<usize> = core_sources.iter().enumerate()
-                .filter(|(_, s)| s.get_str("text").map(|t| !t.trim().is_empty()).unwrap_or(false))
-                .map(|(i, _)| i+1).collect();
+            let allowed = packet.allowed;
             let verifier_addr = std::env::var("MADAR_OUTPUT_VERIFIER_ADDR").unwrap_or_default();
             let generator_addr = format!("{}:{}", settings.llama_host, settings.llama_port);
             let accepted = grounded && req.get("sources").is_none() && req.get("context").is_none()
@@ -698,25 +692,6 @@ fn route_delete(id: &str, kb: &Arc<Pipeline>) -> (String, String, String) {
 }
 
 // ---------- Model server lifecycle (Rust-only) ----------
-fn build_context(sources: &[Json], legacy_context: &str) -> String {
-    if sources.is_empty() { return legacy_context.trim().to_string(); }
-    let mut out = String::new();
-    for (i, src) in sources.iter().enumerate() {
-        let idx = src.get_u64("index").unwrap_or((i + 1) as u64);
-        let title = src.get_str("title").unwrap_or("Unknown source");
-        let mut loc: Vec<String> = Vec::new();
-        if let Some(s) = src.get_str("chapter").filter(|s| !s.trim().is_empty()) { loc.push(s.trim().into()); }
-        if let Some(s) = src.get_str("heading").filter(|s| !s.trim().is_empty()) { loc.push(s.trim().into()); }
-        if let Some(p) = src.get_u64("page_number").filter(|p| *p > 0) { loc.push(format!("p.{}", p)); }
-        let text = src.get_str("text").unwrap_or("").trim();
-        if text.is_empty() { continue; }
-        let label = if loc.is_empty() { format!("[{}] {}", idx, title) }
-            else { format!("[{}] {} ({})", idx, title, loc.join(", ")) };
-        out.push_str(&label); out.push('\n'); out.push_str(text); out.push_str("\n\n");
-    }
-    out.trim_end().to_string()
-}
-
 fn ensure_ready(state: &Arc<Mutex<AppState>>) -> Result<(), String> {
     {
         let mut st = state.lock().unwrap();
