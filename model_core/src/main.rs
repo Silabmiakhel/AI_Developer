@@ -170,6 +170,18 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
     };
 
     match (method, path) {
+        ("GET", "/fast-aq/entries") => {
+            match db.list_fast_aq() {
+                Ok(rows) => {
+                    let entries = rows.iter().map(|(id, question, answer, language, status, created)| {
+                        format!("{{\"id\":{},\"question\":{},\"answer\":{},\"language\":{},\"status\":{},\"created_at\":{}}}",
+                            json_string(id), json_string(question), json_string(answer), json_string(language), json_string(status), json_string(created))
+                    }).collect::<Vec<_>>().join(",");
+                    ("200 OK".into(), ct, format!("{{\"ok\":true,\"entries\":[{}]}}", entries))
+                }
+                Err(_) => err_json("500 Internal Server Error", "Could not load entries"),
+            }
+        }
         ("POST", "/fast-aq/drafts") => {
             let Some(root) = Json::parse(&body_str) else { return err_json("400 Bad Request", "Invalid JSON"); };
             let question = root.get_str("question").unwrap_or("").trim();
