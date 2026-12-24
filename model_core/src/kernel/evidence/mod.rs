@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod csr_storage;
+#[cfg(test)]
 mod native_registry;
 mod registry_contract;
 // Persistence contracts remain test-only until database integration.
