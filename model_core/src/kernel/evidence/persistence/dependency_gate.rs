@@ -94,6 +94,52 @@ mod tests {
         GraphEdge::new(id(a), id(b), kind).unwrap()
     }
 
+    // BENCH-UEGDI-026: baseline, excluded from normal regression.
+    #[test]
+    #[ignore]
+    fn benchmark_dependency_gate() {
+        use std::time::Instant;
+        println!("nodes,mode,build_median_us,validate_median_us,identity_bytes,edge_payload_bytes,kind_capacity");
+        for n in [1000usize, 10000, 100000] {
+            let records: Vec<_> = (1..=n as u64).map(|i| (id(i), NodeKind::Skill)).collect();
+            let relations: Vec<_> = (1..n as u64).rev()
+                .map(|i| edge(i,i+1,RelationKind::Requires)).collect();
+            let mut builds = [Vec::new(), Vec::new()];
+            let mut validations = [Vec::new(), Vec::new()];
+            let mut metrics = [(0,0,0); 2];
+            for round in 0..6 {
+                for offset in 0..2 {
+                    let mode = (round + offset) % 2;
+                    let start = Instant::now();
+                    let gate = if mode == 0 {
+                        let mut gate = DependencyGate::new(n,n-1,n*20,n*24);
+                        for &(id,kind) in &records { gate.register(id,kind).unwrap(); }
+                        for &e in &relations { assert!(gate.admit(e).unwrap()); }
+                        gate
+                    } else {
+                        DependencyGate::from_batch(n,n-1,n*20,n*24,&records,&relations).unwrap()
+                    };
+                    let build = start.elapsed().as_micros();
+                    let start = Instant::now();
+                    gate.validate().unwrap();
+                    let validation = start.elapsed().as_micros();
+                    let report = gate.graph.memory_report().unwrap();
+                    assert_eq!(report.nodes,n);
+                    assert_eq!(report.edges,n-1);
+                    metrics[mode] = (report.identity_bytes,report.edge_payload_bytes,gate.kinds.capacity());
+                    if round > 0 { builds[mode].push(build); validations[mode].push(validation); }
+                }
+            }
+            for mode in 0..2 {
+                builds[mode].sort_unstable();
+                validations[mode].sort_unstable();
+                let (identity,edge,capacity) = metrics[mode];
+                println!("{},{},{},{},{},{},{}",n,["incremental","bulk"][mode],
+                    builds[mode][2],validations[mode][2],identity,edge,capacity);
+            }
+        }
+    }
+
     #[test]
     fn batch_validation_and_cycle_rejection() {
         let records = [(id(1), NodeKind::Skill), (id(2), NodeKind::Skill),
