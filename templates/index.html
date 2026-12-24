@@ -455,6 +455,24 @@
             <button class="btn-primary" type="submit">Save Draft</button>
           </form></details>
           {% else %}<p>Staff login required to add drafts.</p>{% endif %}
+          {% if request.user.is_staff %}
+          <h2>Saved Questions &amp; Answers</h2>
+          {% if fast_aq_list_ready %}
+          <div class="kb-table-wrap">
+            <table class="kb-table">
+              <thead><tr><th>ID</th><th>Question</th><th>Answer</th><th>Language</th><th>Status</th><th>Created</th></tr></thead>
+              <tbody>
+                {% for entry in fast_aq_entries %}
+                <tr><td class="kb-mono">{{ entry.id }}</td><td>{{ entry.question }}</td>
+                  <td><details><summary>{{ entry.answer|truncatechars:160 }}</summary><div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ entry.answer }}</div></details></td>
+                  <td>{{ entry.language }}</td><td>{{ entry.status }}</td><td>{{ entry.created_at }}</td></tr>
+                {% empty %}<tr><td colspan="6" class="kb-empty">No saved questions and answers.</td></tr>{% endfor %}
+              </tbody>
+            </table>
+          </div>
+          <p class="settings-note">Showing up to 200 most recent entries.</p>
+          {% else %}<p role="alert">Could not load saved entries. Check the Rust core and database.</p>{% endif %}
+          {% endif %}
           <p class="settings-note">Approval and cached answer serving are not yet enabled.</p>
           <a href="/?page=fast-knowledge">Open Fast Knowledge</a>
         </div>
