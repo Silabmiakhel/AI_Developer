@@ -56,6 +56,12 @@ def index(request):
     if page == 'fast-aq' and request.method == 'POST':
         if not request.user.is_staff:
             return JsonResponse({'ok': False, 'error': 'Staff access required'}, status=403)
+        if request.POST.get('action') == 'benchmark':
+            response = _rust_kb_proxy('/fast-aq/benchmarks', 'POST', {
+                'action': 'start', 'kind': request.POST.get('kind', ''),
+                'token': os.environ.get('MADAR_FAST_AQ_ADMIN_TOKEN', ''),
+            })
+            return _fast_aq_page(request, error=response.status_code != 202)
         if request.POST.get('action') == 'settings':
             try:
                 ratio = int(request.POST.get('ratio', ''))
@@ -473,8 +479,13 @@ def _rust_kb_proxy(path, method='GET', payload=None):
 def _fast_aq_page(request, saved=False, error=False, duplicate=False):
     context = {'active_page': 'fast-aq', 'page_title': PAGES['fast-aq'],
                'core_url': CORE_URL, 'fast_aq_saved': saved, 'fast_aq_error': error, 'fast_aq_duplicate': duplicate}
-    context['fast_aq_tab'] = 'settings' if request.GET.get('tab') == 'settings' or request.POST.get('action') == 'settings' else 'answers'
+    context['fast_aq_tab'] = 'settings' if request.GET.get('tab') == 'settings' or request.POST.get('action') in ('settings', 'benchmark') else 'answers'
     if request.user.is_staff:
+        benchmark_response = _rust_kb_proxy('/fast-aq/benchmarks', 'POST', {
+            'action': 'status', 'token': os.environ.get('MADAR_FAST_AQ_ADMIN_TOKEN', ''),
+        })
+        context['benchmark_ready'] = benchmark_response.status_code == 200
+        context['benchmark_status'] = json.loads(benchmark_response.content) if context['benchmark_ready'] else {}
         index_response = _rust_kb_proxy('/fast-aq/index-status')
         context['fast_aq_index'] = json.loads(index_response.content) if index_response.status_code == 200 else {}
         settings_response = _rust_kb_proxy('/fast-aq/settings')
