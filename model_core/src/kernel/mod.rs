@@ -5,6 +5,7 @@ mod scace;
 pub mod scheduler;
 pub mod residency;
 pub mod context;
+pub mod evidence;
 pub use contracts::{RequestPolicy,Route};
 use std::sync::atomic::{AtomicU64,Ordering};
 static ANALYZED:AtomicU64=AtomicU64::new(0);
