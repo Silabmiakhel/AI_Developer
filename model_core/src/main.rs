@@ -8,6 +8,7 @@ mod embedding;
 mod faiss;
 mod fast_aq_semantic;
 mod fast_aq_index;
+mod benchmark_manager;
 mod resource_metrics;
 mod fast_aq_snapshot;
 mod fast_aq_exact;
@@ -184,6 +185,21 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
     };
 
     match (method, path) {
+        ("POST", "/fast-aq/benchmarks") => {
+            let secret = std::env::var("MADAR_FAST_AQ_ADMIN_TOKEN").unwrap_or_default();
+            let Some(root) = Json::parse(&body_str) else { return err_json("400 Bad Request", "Invalid JSON"); };
+            if secret.len() < 32 || root.get_str("token") != Some(secret.as_str()) {
+                return err_json("403 Forbidden", "Benchmark authorization required");
+            }
+            match root.get_str("action") {
+                Some("status") => ("200 OK".into(), ct, benchmark_manager::status_json()),
+                Some("start") => match benchmark_manager::start(root.get_str("kind").unwrap_or("")) {
+                    Ok(()) => ("202 Accepted".into(), ct, "{\"ok\":true}".into()),
+                    Err(e) => err_json("409 Conflict", &e),
+                },
+                _ => err_json("400 Bad Request", "Unknown action"),
+            }
+        }
         ("GET", "/fast-aq/index-status") => {
             let (exact_entries, exact_hits, exact_misses) = fast_aq_exact::stats();
             let (snapshot_hits, snapshot_errors) = fast_aq_index::snapshot_stats();
