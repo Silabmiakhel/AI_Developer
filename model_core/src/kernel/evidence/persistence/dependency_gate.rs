@@ -1,22 +1,19 @@
 //! FN-UEGDI-035: typed dependency admission over the shared DAG engine.
 use std::collections::HashMap;
-use super::{compatibility, edge::GraphEdge, id_adapter::GraphIdentity,
+use super::{compatibility, edge::GraphEdge,
     node_id::PersistentNodeId, node_kind::NodeKind};
-use super::super::numeric_graph::NumericGraph;
-
-impl AsRef<str> for GraphIdentity {
-    fn as_ref(&self) -> &str { self.as_str() }
-}
+use super::super::{numeric_graph::SharedGraph, native_registry::NativeRegistry};
+type NativeGraph = SharedGraph<NativeRegistry>;
 
 pub struct DependencyGate {
-    graph: NumericGraph,
+    graph: NativeGraph,
     kinds: HashMap<PersistentNodeId, NodeKind>,
 }
 
 impl DependencyGate {
     pub fn new(nodes: usize, edges: usize, identity_bytes: usize, payload_bytes: usize) -> Self {
         Self {
-            graph: NumericGraph::with_payload_budget(nodes, edges, identity_bytes, payload_bytes),
+            graph: NativeGraph::with_payload_budget(nodes, edges, identity_bytes, payload_bytes),
             kinds: HashMap::new(),
         }
     }
@@ -44,10 +41,11 @@ impl DependencyGate {
                 return Err("incompatible endpoints");
             }
         }
-        let graph = NumericGraph::from_batch(nodes, edges, identity_bytes, payload_bytes,
-            kinds.keys().copied().map(GraphIdentity::new),
+        let graph = NativeGraph::build_batch(nodes, edges, identity_bytes, payload_bytes,
+            kinds.keys().copied(),
             relations.iter().filter(|e| e.kind().is_computational()).map(|e|
-                (GraphIdentity::new(e.source()), GraphIdentity::new(e.target()))))?;
+                (e.source(), e.target())),
+            PersistentNodeId::as_nonzero, PersistentNodeId::as_nonzero, PersistentNodeId::as_nonzero)?;
         let gate = Self { graph, kinds };
         gate.validate()?;
         Ok(gate)
@@ -58,7 +56,7 @@ impl DependencyGate {
             return if *existing == kind { Ok(()) } else { Err("node kind conflict") };
         }
         self.kinds.try_reserve(1).map_err(|_| "allocation")?;
-        self.graph.register(GraphIdentity::new(id).as_str())?;
+        self.graph.register(id.as_nonzero())?;
         self.kinds.insert(id, kind);
         Ok(())
     }
@@ -72,8 +70,8 @@ impl DependencyGate {
             return Err("incompatible endpoints");
         }
         if !edge.kind().is_computational() { return Ok(false); }
-        self.graph.connect(GraphIdentity::new(edge.source()).as_str(),
-            GraphIdentity::new(edge.target()).as_str())?;
+        self.graph.connect(edge.source().as_nonzero(),
+            edge.target().as_nonzero())?;
         Ok(true)
     }
 
@@ -179,6 +177,24 @@ mod tests {
         gate.admit(edge(2,3,RelationKind::Requires)).unwrap();
         assert_eq!(gate.admit(edge(3,1,RelationKind::Requires)), Err("cycle"));
         gate.validate().unwrap();
+    }
+
+    #[test]
+    fn native_gate_full_width_and_budget() {
+        let records = [(id(1), NodeKind::Skill), (id(u64::MAX), NodeKind::Skill)];
+        let relation = edge(1,u64::MAX,RelationKind::Requires);
+        let mut incremental = DependencyGate::new(2,1,16,20);
+        for (id,kind) in records { incremental.register(id,kind).unwrap(); }
+        incremental.admit(relation).unwrap();
+        let bulk = DependencyGate::from_batch(2,1,16,20,&records,&[relation]).unwrap();
+        for gate in [&incremental,&bulk] {
+            gate.validate().unwrap();
+            assert_eq!(gate.graph.memory_report().unwrap().identity_bytes,16);
+            assert_eq!(gate.graph.impact_order(id(1).as_nonzero()).unwrap(),
+                vec![*id(1).as_nonzero(),*id(u64::MAX).as_nonzero()]);
+        }
+        assert!(DependencyGate::from_batch(2,1,15,20,&records,&[relation]).is_err());
+        assert!(DependencyGate::from_batch(2,1,16,19,&records,&[relation]).is_err());
     }
 
     #[test]
