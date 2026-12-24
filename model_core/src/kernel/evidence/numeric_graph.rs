@@ -11,6 +11,7 @@ pub struct MemoryReport {
     pub edge_capacity_slots: usize,
     pub registry_vector_capacity: usize,
     pub registry_map_capacity: usize,
+    pub rank_capacity_bytes: usize,
 }
 
 /// Prototype: register nodes explicitly before connecting them.
@@ -22,11 +23,13 @@ pub struct NumericGraph {
     payload_budget: usize,
     registration_order_valid: bool,
     ranks: Option<Vec<usize>>,
+    rebuild_interval: usize,
+    slow_insertions: usize,
 }
 
 impl NumericGraph {
     pub fn new(nodes: usize, edges: usize, bytes: usize) -> Self {
-        Self { registry: IdentityRegistry::new(nodes, bytes), reverse: Vec::new(), edges: 0, edge_limit: edges, payload_budget: usize::MAX, registration_order_valid: true, ranks: None }
+        Self { registry: IdentityRegistry::new(nodes, bytes), reverse: Vec::new(), edges: 0, edge_limit: edges, payload_budget: usize::MAX, registration_order_valid: true, ranks: None, rebuild_interval: 0, slow_insertions: 0 }
     }
 
     pub fn with_payload_budget(nodes: usize, edges: usize, bytes: usize, payload_budget: usize) -> Self {
@@ -59,6 +62,7 @@ impl NumericGraph {
             edge_capacity_slots,
             registry_vector_capacity,
             registry_map_capacity,
+            rank_capacity_bytes: self.ranks.as_ref().map_or(0, |r| r.capacity()).checked_mul(std::mem::size_of::<usize>()).ok_or("rank capacity overflow")?,
         })
     }
 
@@ -131,6 +135,12 @@ impl NumericGraph {
         Ok(order)
     }
 
+    /// Zero disables automatic recovery. Explicit rebuild remains available.
+    pub fn set_rebuild_interval(&mut self, interval: usize) {
+        self.rebuild_interval = interval;
+        self.slow_insertions = 0;
+    }
+
     /// Rebuild a valid global topological ranking without changing node IDs.
     pub fn rebuild_topological_order(&mut self) -> Result<(), &'static str> {
         let n = self.reverse.len();
@@ -163,6 +173,7 @@ impl NumericGraph {
         }
         if count != n { return Err("cycle"); }
         self.ranks = Some(ranks);
+        self.slow_insertions = 0;
         Ok(())
     }
 
@@ -184,6 +195,14 @@ impl NumericGraph {
         self.edges += 1;
         if !forward { self.registration_order_valid = false; }
         if !ranked_forward { self.ranks = None; }
+        if !self.registration_order_valid && self.ranks.is_none() && self.rebuild_interval > 0 {
+            self.slow_insertions = self.slow_insertions.saturating_add(1);
+            if self.slow_insertions >= self.rebuild_interval {
+                self.slow_insertions = 0;
+                // Recovery is optional: an allocation failure cannot undo a committed edge.
+                let _ = self.rebuild_topological_order();
+            }
+        }
         Ok(())
     }
 }
@@ -280,6 +299,24 @@ mod tests {
         g.register("a").unwrap();
         assert_eq!(g.memory_report().unwrap(), before);
         assert!(g.affected("c").is_empty());
+    }
+
+    #[test]
+    fn automatic_recovery_is_batched() {
+        let mut g = NumericGraph::new(4,8,100);
+        g.set_rebuild_interval(2);
+        for n in ["a","b","c","d"] { g.register(n).unwrap(); }
+        g.connect("c","a").unwrap();
+        assert!(g.ranks.is_none());
+        g.connect("c","a").unwrap();
+        assert!(g.ranks.is_none());
+        g.connect("a","b").unwrap();
+        assert!(g.ranks.is_some());
+        assert!(g.memory_report().unwrap().rank_capacity_bytes >= 4*std::mem::size_of::<usize>());
+        assert_eq!(g.connect("b","c"),Err("cycle"));
+        assert!(g.ranks.is_some());
+        g.connect("b","d").unwrap();
+        assert_eq!(g.affected("c").len(),4);
     }
 
     #[test]
