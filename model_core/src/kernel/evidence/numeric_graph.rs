@@ -33,16 +33,16 @@ impl NumericGraph {
     }
 
     /// Construct a private graph and publish it only after global DAG validation.
-    pub fn from_batch<'a>(
+    pub fn from_batch<N: AsRef<str>, A: AsRef<str>, B: AsRef<str>>(
         nodes: usize, edges: usize, bytes: usize, payload_budget: usize,
-        names: impl IntoIterator<Item = &'a str>,
-        relations: impl IntoIterator<Item = (&'a str, &'a str)>,
+        names: impl IntoIterator<Item = N>,
+        relations: impl IntoIterator<Item = (A, B)>,
     ) -> Result<Self, &'static str> {
         let mut graph = Self::with_payload_budget(nodes, edges, bytes, payload_budget);
-        for name in names { graph.register(name)?; }
+        for name in names { graph.register(name.as_ref())?; }
         for (prerequisite, dependent) in relations {
-            let a = graph.registry.lookup(prerequisite).ok_or("unknown prerequisite")?;
-            let b = graph.registry.lookup(dependent).ok_or("unknown dependent")?;
+            let a = graph.registry.lookup(prerequisite.as_ref()).ok_or("unknown prerequisite")?;
+            let b = graph.registry.lookup(dependent.as_ref()).ok_or("unknown dependent")?;
             if a == b { return Err("cycle"); }
             if graph.reverse[a.index()].contains(&b) { continue; }
             if graph.edges >= graph.edge_limit { return Err("edge capacity"); }
