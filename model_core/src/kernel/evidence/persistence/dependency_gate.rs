@@ -285,3 +285,72 @@ mod dense_regression {
         gate.validate().unwrap();
     }
 }
+
+#[cfg(test)]
+mod resolved_regression {
+    use super::*;
+    use super::super::relation_kind::RelationKind;
+
+    // TEST-UEGDI-033: compare both typed paths against independent reachability.
+    #[test]
+    fn resolved_paths_match_independent_closure() {
+        const N: usize = 16;
+        let records: Vec<_> = (0..N).map(|i|
+            (PersistentNodeId::new(u64::MAX-i as u64).unwrap(), NodeKind::Skill)).collect();
+        for seed in 1..=8u64 {
+            let mut state = seed;
+            let mut closure = [[false; N]; N];
+            let mut direct = [[false; N]; N];
+            let mut accepted = Vec::new();
+            let mut gate = DependencyGate::new(N,N*N,N*8,N*8+N*N*4);
+            for &(id,kind) in records.iter().rev() { gate.register(id,kind).unwrap(); }
+            for _ in 0..256 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let a = ((state >> 32) as usize)%N;
+                let b = ((state >> 48) as usize)%N;
+                if a==b { continue; }
+                let edge = GraphEdge::new(records[a].0,records[b].0,RelationKind::Requires).unwrap();
+                if closure[b][a] {
+                    assert_eq!(gate.admit(edge),Err("cycle"));
+                } else {
+                    assert_eq!(gate.admit(edge),Ok(true));
+                    accepted.push(edge);
+                    direct[a][b]=true;
+                    closure=direct;
+                    for k in 0..N { for i in 0..N { for j in 0..N {
+                        closure[i][j] = closure[i][j] || (closure[i][k] && closure[k][j]);
+                    }}}
+                }
+            }
+            let bulk = DependencyGate::from_batch(N,N*N,N*8,N*8+N*N*4,&records,&accepted).unwrap();
+            for g in [&gate,&bulk] {
+                g.validate().unwrap();
+                assert_eq!(g.graph.memory_report().unwrap().edges,
+                    direct.iter().flatten().filter(|&&v| v).count());
+                for i in 0..N {
+                    let affected = g.graph.affected(records[i].0.as_nonzero());
+                    assert_eq!(affected.len(),1+closure[i].iter().filter(|&&v| v).count());
+                    for j in 0..N {
+                        assert_eq!(affected.contains(records[j].0.as_nonzero()),i==j || closure[i][j]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn failed_registration_preserves_slot_and_duplicate_at_capacity() {
+        let mut gate = DependencyGate::new(2,0,16,16);
+        let a = PersistentNodeId::new(1).unwrap();
+        let b = PersistentNodeId::new(2).unwrap();
+        let c = PersistentNodeId::new(3).unwrap();
+        gate.register(a,NodeKind::Skill).unwrap();
+        gate.register(b,NodeKind::Skill).unwrap();
+        assert!(gate.register(c,NodeKind::Skill).is_err());
+        assert_eq!(gate.register(b,NodeKind::Skill),Ok(()));
+        assert_eq!(gate.register(b,NodeKind::Book),Err("node kind conflict"));
+        assert_eq!(gate.kind_of(c),None);
+        assert_eq!(gate.kinds.len(),2);
+        gate.validate().unwrap();
+    }
+}
