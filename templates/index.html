@@ -468,6 +468,10 @@
           <p>Index: {{ fast_aq_index.index_type|default:"Unavailable" }}</p>
           <p>Resident vectors: {{ fast_aq_index.resident_vectors|default_if_none:"Unavailable" }}</p>
           <p>Refresh interval: {{ fast_aq_index.refresh_seconds }} seconds</p>
+          <p>Publication: ArcSwap</p>
+          <p>Requested generation: {{ fast_aq_index.generation }}</p>
+          <p>Active generation: {{ fast_aq_index.active_generation|default_if_none:"Not loaded" }}</p>
+          <p>Rebuilding: {{ fast_aq_index.rebuilding|yesno:"Yes,No,Unknown" }}</p>
           <p>Storage: MySQL / RAM. Semantic model and version are configured in the Rust environment.</p>
 
           {% else %}<p>Staff login required.</p>{% endif %}
