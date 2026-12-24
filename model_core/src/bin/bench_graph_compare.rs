@@ -1,5 +1,7 @@
 #[path = "../kernel/evidence/registry_contract.rs"]
 mod registry_contract;
+#[path = "../kernel/evidence/registry_contract.rs"]
+mod registry_contract;
 #[path="../kernel/evidence/graph.rs"] mod graph;
 #[path="../kernel/evidence/interning.rs"] mod interning;
 #[path="../kernel/evidence/numeric_graph.rs"] mod numeric_graph;
