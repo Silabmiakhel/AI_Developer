@@ -302,6 +302,72 @@ mod tests {
     }
 
     #[test]
+    fn arbitrary_insertions_match_independent_closure() {
+        const N: usize = 24;
+        for interval in [0, 1, 8, 64] {
+            for seed in 1u64..=16 {
+                let mut g = NumericGraph::new(N, N*N, 4096);
+                g.set_rebuild_interval(interval);
+                let names: Vec<_> = (0..N).map(|i| i.to_string()).collect();
+                for name in &names { g.register(name).unwrap(); }
+                let mut direct = [[false; N]; N];
+                let mut closure = [[false; N]; N];
+                let mut state = seed;
+                for step in 0..512 {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    let a = ((state >> 32) as usize) % N;
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    let b = ((state >> 32) as usize) % N;
+                    let allowed = a != b && !closure[b][a];
+                    let result = g.connect(&names[a], &names[b]);
+                    assert_eq!(result.is_ok(), allowed, "seed={seed} interval={interval} step={step}");
+                    if allowed && !direct[a][b] {
+                        direct[a][b] = true;
+                        closure = direct;
+                        for k in 0..N {
+                            for i in 0..N {
+                                for j in 0..N {
+                                    closure[i][j] |= closure[i][k] && closure[k][j];
+                                }
+                            }
+                        }
+                    }
+                    assert_eq!(g.edges, direct.iter().flatten().filter(|&&v| v).count());
+                    if let Some(ranks) = &g.ranks {
+                        for i in 0..N {
+                            for j in 0..N {
+                                if direct[i][j] { assert!(ranks[i] < ranks[j]); }
+                            }
+                        }
+                    }
+                    if step % 64 == 0 {
+                        for i in 0..N {
+                            let expected: HashSet<String> = (0..N)
+                                .filter(|&j| i == j || closure[i][j])
+                                .map(|j| names[j].clone()).collect();
+                            assert_eq!(g.affected(&names[i]), expected);
+                            let order = g.impact_order(&names[i]).unwrap();
+                            assert_eq!(order.len(), expected.len());
+                            assert_eq!(order.iter().cloned().collect::<HashSet<_>>(), expected);
+                            let positions: HashMap<_,_> = order.iter().enumerate()
+                                .map(|(p,name)| (name,p)).collect();
+                            for a in 0..N {
+                                for b in 0..N {
+                                    if direct[a][b] {
+                                        if let (Some(x),Some(y)) = (positions.get(&names[a]),positions.get(&names[b])) {
+                                            assert!(x < y);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn automatic_recovery_is_batched() {
         let mut g = NumericGraph::new(4,8,100);
         g.set_rebuild_interval(2);
