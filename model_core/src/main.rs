@@ -192,8 +192,8 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
                 return err_json("403 Forbidden", "Benchmark authorization required");
             }
             match root.get_str("action") {
-                Some("status") => ("200 OK".into(), ct, benchmark_manager::status_json()),
-                Some("start") => match benchmark_manager::start(root.get_str("kind").unwrap_or("")) {
+                Some("status") => ("200 OK".into(), ct, benchmark_manager::status_json(&db)),
+                Some("start") => match benchmark_manager::start(root.get_str("kind").unwrap_or(""), root.get_str("reviewer").unwrap_or("unknown"), Arc::clone(&db)) {
                     Ok(()) => ("202 Accepted".into(), ct, "{\"ok\":true}".into()),
                     Err(e) => err_json("409 Conflict", &e),
                 },
