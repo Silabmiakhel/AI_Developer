@@ -21,11 +21,12 @@ pub struct NumericGraph {
     edge_limit: usize,
     payload_budget: usize,
     registration_order_valid: bool,
+    ranks: Option<Vec<usize>>,
 }
 
 impl NumericGraph {
     pub fn new(nodes: usize, edges: usize, bytes: usize) -> Self {
-        Self { registry: IdentityRegistry::new(nodes, bytes), reverse: Vec::new(), edges: 0, edge_limit: edges, payload_budget: usize::MAX, registration_order_valid: true }
+        Self { registry: IdentityRegistry::new(nodes, bytes), reverse: Vec::new(), edges: 0, edge_limit: edges, payload_budget: usize::MAX, registration_order_valid: true, ranks: None }
     }
 
     pub fn with_payload_budget(nodes: usize, edges: usize, bytes: usize, payload_budget: usize) -> Self {
@@ -64,10 +65,14 @@ impl NumericGraph {
     pub fn register(&mut self, name: &str) -> Result<(), &'static str> {
         if self.registry.lookup(name).is_some() { return Ok(()); }
         self.check_payload(name.len())?;
+        if let Some(ranks) = &mut self.ranks {
+            ranks.try_reserve(1).map_err(|_| "allocation")?;
+        }
         self.reverse.try_reserve(1).map_err(|_| "allocation")?;
         let id = self.registry.intern(name)?;
         debug_assert_eq!(id.index(), self.reverse.len());
         self.reverse.push(HashSet::new());
+        if let Some(ranks) = &mut self.ranks { ranks.push(id.index()); }
         Ok(())
     }
 
@@ -126,6 +131,41 @@ impl NumericGraph {
         Ok(order)
     }
 
+    /// Rebuild a valid global topological ranking without changing node IDs.
+    pub fn rebuild_topological_order(&mut self) -> Result<(), &'static str> {
+        let n = self.reverse.len();
+        let mut degree = Vec::new();
+        degree.try_reserve_exact(n).map_err(|_| "allocation")?;
+        degree.resize(n, 0usize);
+        for children in &self.reverse {
+            for child in children {
+                let d = degree.get_mut(child.index()).ok_or("missing node")?;
+                *d = d.checked_add(1).ok_or("degree overflow")?;
+            }
+        }
+        let mut ready = VecDeque::new();
+        ready.try_reserve(n).map_err(|_| "allocation")?;
+        for (i, &d) in degree.iter().enumerate() {
+            if d == 0 { ready.push_back(i); }
+        }
+        let mut ranks = Vec::new();
+        ranks.try_reserve_exact(n).map_err(|_| "allocation")?;
+        ranks.resize(n, 0usize);
+        let mut count = 0;
+        while let Some(i) = ready.pop_front() {
+            ranks[i] = count;
+            count += 1;
+            for child in &self.reverse[i] {
+                let d = &mut degree[child.index()];
+                *d -= 1;
+                if *d == 0 { ready.push_back(child.index()); }
+            }
+        }
+        if count != n { return Err("cycle"); }
+        self.ranks = Some(ranks);
+        Ok(())
+    }
+
     pub fn connect(&mut self, prerequisite: &str, dependent: &str) -> Result<(), &'static str> {
         let a = self.registry.lookup(prerequisite).ok_or("unknown prerequisite")?;
         let b = self.registry.lookup(dependent).ok_or("unknown dependent")?;
@@ -134,7 +174,8 @@ impl NumericGraph {
         self.check_payload(std::mem::size_of::<NodeId>())?;
         if a == b { return Err("cycle"); }
         let forward = a.index() < b.index();
-        if !(self.registration_order_valid && forward)
+        let ranked_forward = self.ranks.as_ref().is_some_and(|r| r[a.index()] < r[b.index()]);
+        if !(self.registration_order_valid && forward || ranked_forward)
             && !self.reverse[b.index()].is_empty() && self.reachable(b,a) {
             return Err("cycle");
         }
@@ -142,6 +183,7 @@ impl NumericGraph {
         self.reverse[a.index()].insert(b);
         self.edges += 1;
         if !forward { self.registration_order_valid = false; }
+        if !ranked_forward { self.ranks = None; }
         Ok(())
     }
 }
@@ -238,6 +280,26 @@ mod tests {
         g.register("a").unwrap();
         assert_eq!(g.memory_report().unwrap(), before);
         assert!(g.affected("c").is_empty());
+    }
+
+    #[test]
+    fn rebuilt_order_preserves_cycle_safety() {
+        let mut g = NumericGraph::new(5,10,100);
+        for n in ["a","b","c","d"] { g.register(n).unwrap(); }
+        g.connect("c","a").unwrap();
+        g.connect("a","b").unwrap();
+        g.rebuild_topological_order().unwrap();
+        assert!(g.ranks.is_some());
+        g.register("e").unwrap();
+        g.connect("b","e").unwrap();
+        assert!(g.ranks.is_some());
+        assert_eq!(g.connect("e","c"),Err("cycle"));
+        assert!(g.ranks.is_some());
+        let ranks = g.ranks.as_ref().unwrap();
+        for (a,children) in g.reverse.iter().enumerate() {
+            for b in children { assert!(ranks[a] < ranks[b.index()]); }
+        }
+        assert_eq!(g.affected("c").len(),4);
     }
 
     #[test]
