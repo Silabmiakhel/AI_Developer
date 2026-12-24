@@ -469,6 +469,10 @@
           <p>Resident vectors: {{ fast_aq_index.resident_vectors|default_if_none:"Unavailable" }}</p>
           <p>Refresh interval: {{ fast_aq_index.refresh_seconds }} seconds</p>
           <p>Publication: ArcSwap</p>
+          <h3>Persistent Snapshot</h3>
+          <p>Storage directory: resources/indexes/fast_aq (environment override supported)</p>
+          <p>Snapshot restores: {{ fast_aq_index.snapshot_hits }}</p>
+          <p>Snapshot save errors: {{ fast_aq_index.snapshot_errors }}</p>
           <p>Requested generation: {{ fast_aq_index.generation }}</p>
           <p>Active generation: {{ fast_aq_index.active_generation|default_if_none:"Not loaded" }}</p>
           <p>Rebuilding: {{ fast_aq_index.rebuilding|yesno:"Yes,No,Unknown" }}</p>
