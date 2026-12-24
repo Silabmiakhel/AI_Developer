@@ -240,6 +240,15 @@ impl Mysql {
         self.pool.get_conn().map_err(|e| e.to_string())
     }
 
+    pub fn insert_fast_aq_draft(&self, question: &str, answer: &str, language: &str, evidence: &str) -> Result<String, String> {
+        let id = simple_uuid();
+        self.conn()?.exec_drop(
+            "INSERT INTO fast_aq_entries (id, question, answer, language, evidence_json, status) VALUES (?, ?, ?, ?, ?, 'draft')",
+            (&id, question, answer, language, evidence),
+        ).map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
     // ---------- settings ----------
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
         let mut conn = self.conn()?;
