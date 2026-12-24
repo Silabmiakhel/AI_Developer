@@ -458,6 +458,12 @@
             <button class="btn-primary" type="submit">Save Settings</button>
           </form>
           {% else %}<p role="alert">Settings unavailable.</p>{% endif %}
+          <h2>Exact Match Cache</h2>
+          <p>Engine: Moka (RAM)</p>
+          <p>Capacity: 10,000 entries · TTL: 60 seconds</p>
+          <p>Cached entries: {{ fast_aq_index.exact_entries }}</p>
+          <p>Validated cache hits: {{ fast_aq_index.exact_hits }}</p>
+          <p>Cache misses: {{ fast_aq_index.exact_misses }}</p>
           <h2>Semantic Index Engine</h2>
           <p>Index: {{ fast_aq_index.index_type|default:"Unavailable" }}</p>
           <p>Resident vectors: {{ fast_aq_index.resident_vectors|default_if_none:"Unavailable" }}</p>
