@@ -1,6 +1,18 @@
 use super::interning::{IdentityRegistry, NodeId};
 use std::collections::{HashSet, HashMap, VecDeque};
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct MemoryReport {
+    pub nodes: usize,
+    pub edges: usize,
+    pub identity_bytes: usize,
+    pub edge_payload_bytes: usize,
+    pub adjacency_capacity: usize,
+    pub edge_capacity_slots: usize,
+    pub registry_vector_capacity: usize,
+    pub registry_map_capacity: usize,
+}
+
 /// Prototype: register nodes explicitly before connecting them.
 pub struct NumericGraph {
     registry: IdentityRegistry,
@@ -12,6 +24,24 @@ pub struct NumericGraph {
 impl NumericGraph {
     pub fn new(nodes: usize, edges: usize, bytes: usize) -> Self {
         Self { registry: IdentityRegistry::new(nodes, bytes), reverse: Vec::new(), edges: 0, edge_limit: edges }
+    }
+
+    pub fn memory_report(&self) -> Result<MemoryReport, &'static str> {
+        let (identity_bytes, registry_vector_capacity, registry_map_capacity) =
+            self.registry.memory_counts();
+        let edge_capacity_slots = self.reverse.iter().try_fold(0usize, |sum, set|
+            sum.checked_add(set.capacity())).ok_or("capacity overflow")?;
+        Ok(MemoryReport {
+            nodes: self.reverse.len(),
+            edges: self.edges,
+            identity_bytes,
+            edge_payload_bytes: self.edges.checked_mul(std::mem::size_of::<NodeId>())
+                .ok_or("byte overflow")?,
+            adjacency_capacity: self.reverse.capacity(),
+            edge_capacity_slots,
+            registry_vector_capacity,
+            registry_map_capacity,
+        })
     }
 
     pub fn register(&mut self, name: &str) -> Result<(), &'static str> {
@@ -149,6 +179,25 @@ mod tests {
         assert_eq!(g.connect("63","0"),Err("cycle"));
         assert_eq!(g.edges,448);
         assert_eq!(g.affected("0").len(),57);
+    }
+
+    #[test]
+    fn memory_report_counts_unique_payload() {
+        let mut g = NumericGraph::new(3, 2, 5);
+        for n in ["a","bb","cc"] { g.register(n).unwrap(); }
+        g.connect("a","bb").unwrap();
+        g.connect("a","cc").unwrap();
+        let report = g.memory_report().unwrap();
+        assert_eq!(report.nodes,3);
+        assert_eq!(report.edges,2);
+        assert_eq!(report.identity_bytes,5);
+        assert_eq!(report.edge_payload_bytes,8);
+        assert!(report.adjacency_capacity >= 3);
+        assert!(report.edge_capacity_slots >= 2);
+        assert!(report.registry_vector_capacity >= 3);
+        assert!(report.registry_map_capacity >= 3);
+        g.connect("a","bb").unwrap();
+        assert_eq!(g.memory_report().unwrap(),report);
     }
 
     #[test]
