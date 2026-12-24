@@ -1,0 +1,739 @@
+﻿//! MADAR Rust model core: all model, document processing and vectorization logic.
+//! Django only proxies HTTP and renders the UI.
+
+mod chunking;
+mod document;
+mod embedding;
+mod faiss;
+mod http;
+mod json;
+mod mysql;
+mod pipeline;
+
+use crate::http::{http_json_request_at, parse_multipart, read_http_request, write_http_response};
+use crate::json::{format_f32_array, json_opt_str, json_string, Json};
+use crate::mysql::{simple_uuid, Book, Mysql};
+use crate::pipeline::{KBSettings, Pipeline};
+use std::fs;
+use std::io::Read;
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+const GROUNDING_REFUSAL: &str =
+    "There is not enough information in the Knowledge Base to answer this question.";
+
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub model_path: String,
+    pub llama_server_exe: String,
+    pub llama_host: String,
+    pub llama_port: u16,
+    pub core_host: String,
+    pub core_port: u16,
+    pub ctx_size: u32,
+    pub threads: u32,
+    pub temperature: f32,
+    pub max_tokens: u32,
+    pub system_prompt: String,
+}
+
+impl Settings {
+    fn defaults() -> Self {
+        let base = project_root();
+        Self {
+            model_path: base.join("models").join("Qwen_Qwen3-1.7B-Q5_K_M.gguf").to_string_lossy().to_string(),
+            llama_server_exe: r"D:\Project\AI Chat\runtime\llama-server.exe".to_string(),
+            llama_host: "127.0.0.1".into(), llama_port: 8093,
+            core_host: "127.0.0.1".into(), core_port: 8095,
+            ctx_size: 4096, threads: 0, temperature: 0.4, max_tokens: 512,
+            system_prompt: "You are a helpful assistant. Answer clearly and concisely.".into(),
+        }
+    }
+
+    fn to_json(&self) -> String {
+        format!(
+            "{{\"model_path\":{},\"llama_server_exe\":{},\"llama_host\":{},\"llama_port\":{},\"core_host\":{},\"core_port\":{},\"ctx_size\":{},\"threads\":{},\"temperature\":{},\"max_tokens\":{},\"system_prompt\":{}}}",
+            json_string(&self.model_path), json_string(&self.llama_server_exe),
+            json_string(&self.llama_host), self.llama_port,
+            json_string(&self.core_host), self.core_port,
+            self.ctx_size, self.threads, self.temperature, self.max_tokens,
+            json_string(&self.system_prompt)
+        )
+    }
+
+    fn from_json_or_defaults(s: &str) -> Self {
+        let mut d = Self::defaults();
+        let Some(root) = Json::parse(s) else { return d; };
+        if let Some(v) = root.get_str("model_path") { d.model_path = v.into(); }
+        if let Some(v) = root.get_str("llama_server_exe") { d.llama_server_exe = v.into(); }
+        if let Some(v) = root.get_str("llama_host") { d.llama_host = v.into(); }
+        if let Some(v) = root.get_u64("llama_port") { d.llama_port = v as u16; }
+        if let Some(v) = root.get_str("core_host") { d.core_host = v.into(); }
+        if let Some(v) = root.get_u64("core_port") { d.core_port = v as u16; }
+        if let Some(v) = root.get_u64("ctx_size") { d.ctx_size = v as u32; }
+        if let Some(v) = root.get_u64("threads") { d.threads = v as u32; }
+        if let Some(v) = root.get("temperature").and_then(|x| x.as_f64()) { d.temperature = v as f32; }
+        if let Some(v) = root.get_u64("max_tokens") { d.max_tokens = v as u32; }
+        if let Some(v) = root.get_str("system_prompt") { d.system_prompt = v.into(); }
+        d
+    }
+}
+
+pub struct AppState {
+    pub settings: Settings,
+    settings_path: PathBuf,
+    llama_child: Option<Child>,
+    embed_child: Option<Child>,
+    embed_model_path: String,
+    pub db: Arc<Mysql>,
+    pub kb: Arc<Pipeline>,
+}
+
+fn main() {
+    let settings_path = project_root().join("model_core").join("settings.json");
+    let settings = load_settings(&settings_path);
+    let bind = format!("{}:{}", settings.core_host, settings.core_port);
+
+    let db = Arc::new(Mysql::new().expect("MySQL connection requires MADAR_DB_PASSWORD"));
+    db.init_schema().expect("MySQL schema initialization failed");
+    let kb = Pipeline::new(Arc::clone(&db), project_root()).expect("Pipeline init failed");
+    // Ensure global FAISS index is consistent with MySQL on startup (restart persistence).
+    if let Err(e) = kb.rebuild_global_index() {
+        eprintln!("warning: global FAISS index rebuild: {}", e);
+    }
+
+    let state = Arc::new(Mutex::new(AppState {
+        settings: settings.clone(),
+        settings_path,
+        llama_child: None,
+        embed_child: None,
+        embed_model_path: String::new(),
+        db: Arc::clone(&db),
+        kb: Arc::clone(&kb),
+    }));
+    let _ = STATE_REF.set(Arc::clone(&state));
+
+    {
+        let mut st = state.lock().unwrap();
+        let _ = ensure_llama_running(&mut st);
+    }
+    let embedder: Arc<dyn Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> + Send + Sync> = {
+        let st = Arc::clone(&state);
+        Arc::new(move |texts: &[String], model_path: &str| {
+            let addr = {
+                let mut s = st.lock().unwrap();
+                ensure_embed_running(&mut s, model_path)?
+            };
+            call_llama_embeddings(&addr, model_path, texts)
+        })
+    };
+    kb.start_workers(embedder);
+
+    let listener = TcpListener::bind(&bind).unwrap_or_else(|e| panic!("bind {} failed: {}", bind, e));
+    eprintln!("madar-model-core listening on http://{} (Rust model + vectorization boundary)", bind);
+
+    for stream in listener.incoming() {
+        if let Ok(stream) = stream {
+            let st = Arc::clone(&state);
+            thread::spawn(move || handle_client(stream, st));
+        }
+    }
+}
+
+fn handle_client(mut stream: TcpStream, state: Arc<Mutex<AppState>>) {
+    let (method, path, body, headers) = read_http_request(&mut stream).unwrap_or_default();
+    CLIENT_HEADERS.with(|h| *h.borrow_mut() = headers);
+    let (status, content_type, resp_body) = route(&method, &path, &body, &state);
+    write_http_response(&mut stream, &status, &content_type, resp_body.as_bytes());
+}
+
+fn json_ct() -> String { "application/json; charset=utf-8".into() }
+
+fn err_json(status: &str, msg: &str) -> (String, String, String) {
+    (status.into(), json_ct(), format!("{{\"error\":{}}}", json_string(msg)))
+}
+
+fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) -> (String, String, String) {
+    if method == "OPTIONS" {
+        return ("204 No Content".into(), "text/plain; charset=utf-8".into(), String::new());
+    }
+    let body_str = String::from_utf8_lossy(body).to_string();
+    let ct = json_ct();
+    let (kb, db) = {
+        let st = state.lock().unwrap();
+        (Arc::clone(&st.kb), Arc::clone(&st.db))
+    };
+
+    match (method, path) {
+        ("GET", "/health") => {
+            let mut st = state.lock().unwrap();
+            let llama_ok = llama_health(&st.settings);
+            let model_exists = Path::new(&st.settings.model_path).exists();
+            let resp = format!(
+                "{{\"status\":\"ok\",\"service\":\"madar-model-core\",\"llama_ready\":{},\"model_exists\":{},\"model_path\":{},\"llama_port\":{},\"model_boundary\":\"rust\",\"db_ready\":true}}",
+                llama_ok, model_exists, json_string(&st.settings.model_path), st.settings.llama_port
+            );
+            if !llama_ok { let _ = ensure_llama_running(&mut st); }
+            ("200 OK".into(), ct, resp)
+        }
+        ("GET", "/settings") => {
+            ("200 OK".into(), ct, state.lock().unwrap().settings.to_json())
+        }
+        ("POST", "/settings") => {
+            let mut st = state.lock().unwrap();
+            let new = Settings::from_json_or_defaults(&body_str);
+            if let Err(e) = save_settings(&st.settings_path, &new) { return err_json("500 Internal Server Error", &e.to_string()); }
+            let changed = st.settings.llama_port != new.llama_port || st.settings.llama_host != new.llama_host
+                || st.settings.model_path != new.model_path || st.settings.ctx_size != new.ctx_size
+                || st.settings.threads != new.threads;
+            st.settings = new.clone();
+            if changed {
+                stop_llama(&mut st); stop_embed(&mut st);
+                let _ = ensure_llama_running(&mut st);
+            }
+            ("200 OK".into(), ct, format!("{{\"ok\":true,\"settings\":{}}}", new.to_json()))
+        }
+
+        // ---------- KB settings (Model Panel -> Knowledge Base Settings) ----------
+        ("GET", "/kb/settings") => {
+            let s = kb.settings.read().unwrap();
+            ("200 OK".into(), ct, s.to_json())
+        }
+        ("POST", "/kb/settings") => {
+            let root = Json::parse(&body_str).unwrap_or(Json::Null);
+            let mut s = kb.settings.read().unwrap().clone();
+            if let Some(v) = root.get_str("embedding_model") { s.embedding_model = v.into(); }
+            if let Some(v) = root.get_str("embedding_model_path") { s.embedding_model_path = if v.is_empty() { None } else { Some(v.into()) }; }
+            if let Some(v) = root.get_str("embedding_model_id") { s.embedding_model_id = v.into(); }
+            if let Some(v) = root.get_str("embedding_version") { s.embedding_version = v.into(); }
+            if let Some(v) = root.get_u64("chunk_size") { s.chunk_size = v as usize; }
+            if let Some(v) = root.get_u64("chunk_overlap") { s.chunk_overlap = v as usize; }
+            if let Some(v) = root.get_u64("top_k") { s.top_k = v as usize; }
+            if let Some(v) = root.get("min_score").and_then(|x| x.as_f64()) { s.min_score = v; }
+            if let Some(v) = root.get_str("search_method") { s.search_method = v.into(); }
+            if let Some(v) = root.get_bool("rerank_enabled") { s.rerank_enabled = v; }
+            if let Some(v) = root.get_str("index_kind") { s.index_kind = v.into(); }
+            if let Some(v) = root.get_u64("batch_size") { s.batch_size = v as usize; }
+            if let Some(v) = root.get_u64("max_workers") { s.max_workers = v as usize; }
+            if let Some(v) = root.get_u64("max_file_size_mb") { s.max_file_size_mb = v as usize; }
+            if let Some(v) = root.get_bool("background_processing") { s.background_processing = v; }
+            if let Err(e) = s.save(&db) { return err_json("500 Internal Server Error", &e.to_string()); }
+            let key_changed = {
+                let mut guard = kb.settings.write().unwrap();
+                let old = guard.clone();
+                *guard = s.clone();
+                old.chunk_size != s.chunk_size || old.chunk_overlap != s.chunk_overlap
+                    || old.embedding_model != s.embedding_model || old.embedding_model_path != s.embedding_model_path
+                    || old.index_kind != s.index_kind
+            };
+            if key_changed { let _ = kb.rebuild_global_index(); }
+            ("200 OK".into(), ct, format!("{{\"ok\":true,\"settings\":{}}}", s.to_json()))
+        }
+
+        // ---------- Model/vector boundaries ----------
+        ("POST", "/chat") => route_chat(method, path, &body_str, state),
+        ("POST", "/embed") | ("POST", "/embeddings") => route_embed(&body_str, state),
+
+        // ---------- Vectorized Files & KB processing ----------
+        ("POST", "/kb/upload") => route_upload(body, &kb, &db),
+        ("GET", "/kb/books") => {
+            ("200 OK".into(), ct, format!("{{\"ok\":true,\"books\":{}}}", kb.vectorized_files_json()))
+        }
+        ("GET", "/kb/logs") => {
+            let root = Json::parse(&body_str).unwrap_or(Json::Null);
+            let bid = root.get_str("book_id");
+            let limit = root.get_u64("limit").unwrap_or(100) as i32;
+            match db.get_logs(bid, limit) {
+                Ok(rows) => {
+                    let items: Vec<String> = rows.iter().map(|(id, b, action, msg)| format!(
+                        "{{\"id\":{},\"book_id\":{},\"action\":{},\"message\":{}}}",
+                        json_string(id), json_opt_str(&b), json_string(action), json_string(msg)
+                    )).collect();
+                    ("200 OK".into(), ct, format!("{{\"ok\":true,\"logs\":[{}]}}", items.join(",")))
+                }
+                Err(e) => err_json("500 Internal Server Error", &e),
+            }
+        }
+        ("POST", "/kb/search") => {
+            let root = Json::parse(&body_str).unwrap_or(Json::Null);
+            let query = root.get_str("message").or_else(|| root.get_str("query")).unwrap_or("").trim();
+            if query.is_empty() { return err_json("400 Bad Request", "query is required"); }
+            let embedder = make_embedder(state);
+            match kb.search(query, embedder.as_ref()) {
+                Ok(hits) => {
+                    let items: Vec<String> = hits.iter().map(|h| format!(
+                        "{{\"chunk_id\":{},\"resource_id\":{},\"title\":{},\"author\":{},\"page_number\":{},\"chapter\":{},\"heading\":{},\"score\":{},\"text\":{}}}",
+                        json_string(&h.chunk_id), json_string(&h.book_id), json_string(&h.title),
+                        json_opt_str(&h.author), h.page_number,
+                        json_opt_str(&h.chapter), json_opt_str(&h.heading),
+                        h.score, json_string(&h.text)
+                    )).collect();
+                    let s = kb.settings.read().unwrap();
+                    ("200 OK".into(), ct, format!(
+                        "{{\"ok\":true,\"results\":[{}],\"retrieval\":{{\"method\":{},\"top_k\":{},\"min_score\":{},\"rerank\":{}}}}}",
+                        items.join(","), json_string(&s.search_method), s.top_k, s.min_score, s.rerank_enabled
+                    ))
+                }
+                Err(e) => err_json("500 Internal Server Error", &e),
+            }
+        }
+        ("POST", "/kb/rebuild-index") => match kb.rebuild_global_index() {
+            Ok((count, dim)) => ("200 OK".into(), ct, format!("{{\"ok\":true,\"vectors\":{},\"dim\":{}}}", count, dim)),
+            Err(e) => err_json("500 Internal Server Error", &e),
+        },
+
+        _ => {
+            if let Some(rest) = path.strip_prefix("/kb/books/") {
+                let rest = rest.trim_end_matches('/');
+                if let Some(id) = rest.strip_suffix("/reindex") {
+                    if method == "POST" { return route_reindex(id, state); }
+                } else if let Some(id) = rest.strip_suffix("/delete") {
+                    if method == "POST" { return route_delete(id, &kb); }
+                } else if method == "GET" {
+                    return route_view_book(rest, &kb, &db);
+                }
+            }
+            ("404 Not Found".into(), ct, "{\"error\":\"not found\"}".into())
+        }
+    }
+}
+
+fn make_embedder(state: &Arc<Mutex<AppState>>) -> Arc<dyn Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> + Send + Sync> {
+    let st = Arc::clone(state);
+    Arc::new(move |texts: &[String], model_path: &str| {
+        let addr = { let mut s = st.lock().unwrap(); ensure_embed_running(&mut s, model_path)? };
+        call_llama_embeddings(&addr, model_path, texts)
+    })
+}
+
+fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>>) -> (String, String, String) {
+    let ct = json_ct();
+    let req = Json::parse(body).unwrap_or(Json::Null);
+    let message = req.get_str("message").unwrap_or("").trim().to_string();
+    if message.is_empty() { return err_json("400 Bad Request", "message is required"); }
+    let grounded = req.get_bool("grounded").unwrap_or(true);
+    let (kb, db) = { let st = state.lock().unwrap(); (Arc::clone(&st.kb), Arc::clone(&st.db)) };
+
+    // Rust owns retrieval as well: if Django did not supply `sources`, search MySQL+FAISS here.
+    let (sources, core_sources) = if req.get("sources").is_some() {
+        let src = req.get_array("sources").map(|v| v.as_slice()).unwrap_or(&[]);
+        (src.to_vec(), src.to_vec())
+    } else {
+        let embedder = make_embedder(state);
+        match kb.search(&message, embedder.as_ref()) {
+            Ok(hits) => {
+                let mut pub_sources = Vec::new();
+                let mut core_sources = Vec::new();
+                for (i, h) in hits.iter().enumerate() {
+                    pub_sources.push(Json::Obj(vec![
+                        ("index".into(), Json::Num((i + 1) as f64)),
+                        ("resource_id".into(), Json::Str(h.book_id.clone())),
+                        ("title".into(), Json::Str(h.title.clone())),
+                        ("author".into(), Json::Str(h.author.clone().unwrap_or_default())),
+                        ("page_number".into(), Json::Num(h.page_number as f64)),
+                        ("chapter".into(), Json::Str(h.chapter.clone().unwrap_or_default())),
+                        ("heading".into(), Json::Str(h.heading.clone().unwrap_or_default())),
+                        ("score".into(), Json::Num(h.score)),
+                    ]));
+                    core_sources.push(Json::Obj(vec![
+                        ("index".into(), Json::Num((i + 1) as f64)),
+                        ("title".into(), Json::Str(h.title.clone())),
+                        ("author".into(), Json::Str(h.author.clone().unwrap_or_default())),
+                        ("page_number".into(), Json::Num(h.page_number as f64)),
+                        ("chapter".into(), Json::Str(h.chapter.clone().unwrap_or_default())),
+                        ("heading".into(), Json::Str(h.heading.clone().unwrap_or_default())),
+                        ("text".into(), Json::Str(h.text.clone())),
+                    ]));
+                }
+                (pub_sources, core_sources)
+            }
+            Err(e) => return err_json("500 Internal Server Error", &e),
+        }
+    };
+
+    let context = build_context(&core_sources, req.get_str("context").unwrap_or(""));
+    let source_count = core_sources.iter()
+        .filter(|s| s.get_str("text").map(|t| !t.trim().is_empty()).unwrap_or(false))
+        .count();
+    if grounded && context.is_empty() {
+        return ("200 OK".into(), ct, format!(
+            "{{\"ok\":true,\"reply\":{},\"refusal\":true,\"grounded\":true,\"sources\":[],\"public_sources\":[]}}",
+            json_string(GROUNDING_REFUSAL)
+        ));
+    }
+    if let Err(e) = ensure_ready(state) { return err_json("503 Service Unavailable", &e); }
+    let settings = { state.lock().unwrap().settings.clone() };
+    match call_llama_chat(&settings, &message, &context, grounded) {
+        Ok(reply) => {
+            let pub_json: Vec<String> = sources.iter().map(|s| json_of(s)).collect();
+            ("200 OK".into(), ct, format!(
+                "{{\"ok\":true,\"reply\":{},\"refusal\":false,\"grounded\":{},\"sources\":{},\"public_sources\":[{}]}}",
+                json_string(&reply), grounded, source_count, pub_json.join(",")
+            ))
+        }
+        Err(e) => err_json("502 Bad Gateway", &e),
+    }
+}
+
+fn json_of(v: &Json) -> String {
+    match v {
+        Json::Null => "null".into(),
+        Json::Bool(b) => b.to_string(),
+        Json::Num(n) => format!("{}", n),
+        Json::Str(s) => json_string(s),
+        Json::Arr(a) => format!("[{}]", a.iter().map(json_of).collect::<Vec<_>>().join(",")),
+        Json::Obj(entries) => format!("{{{}}}", entries.iter()
+            .map(|(k, val)| format!("{}:{}", json_string(k), json_of(val)))
+            .collect::<Vec<_>>().join(",")),
+    }
+}
+
+fn route_embed(body: &str, state: &Arc<Mutex<AppState>>) -> (String, String, String) {
+    let ct = json_ct();
+    let req = Json::parse(body).unwrap_or(Json::Null);
+    let model = req.get_str("model").unwrap_or("").to_string();
+    let inputs: Vec<String> = match req.get("input").or_else(|| req.get("text")) {
+        Some(Json::Str(s)) => vec![s.clone()],
+        Some(Json::Arr(a)) => a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect(),
+        _ => Vec::new(),
+    };
+    if inputs.is_empty() { return err_json("400 Bad Request", "input is required"); }
+    let model_path = model.trim();
+    if !Path::new(model_path).is_file() {
+        return err_json("400 Bad Request",
+            "A dedicated embedding GGUF model path is required in Knowledge Base Settings (Embedding model path).");
+    }
+    let addr = {
+        let mut st = state.lock().unwrap();
+        match ensure_embed_running(&mut st, model_path) {
+            Ok(a) => a,
+            Err(e) => return err_json("503 Service Unavailable", &e),
+        }
+    };
+    match call_llama_embeddings(&addr, &model, &inputs) {
+        Ok(vectors) => {
+            let vecs: Vec<String> = vectors.iter().map(|v| format_f32_array(v)).collect();
+            let first = vecs.first().cloned().unwrap_or_else(|| "[]".into());
+            ("200 OK".into(), ct, format!(
+                "{{\"ok\":true,\"model\":{},\"embedding\":{},\"vectors\":[{}]}}",
+                json_string(&model), first, vecs.join(",")
+            ))
+        }
+        Err(e) => err_json("502 Bad Gateway", &e),
+    }
+}
+
+fn route_upload(raw_body: &[u8], kb: &Arc<Pipeline>, db: &Arc<Mysql>) -> (String, String, String) {
+    let ct = json_ct();
+    let hdr = CLIENT_HEADERS.with(|h| h.borrow().clone());
+    let parts = match parse_multipart(&hdr, raw_body) {
+        Ok(p) => p,
+        Err(e) => return err_json("400 Bad Request", &e),
+    };
+    let mut fields: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut files = Vec::new();
+    for p in parts {
+        if let Some(fname) = p.filename {
+            if !p.data.is_empty() { files.push((fname, p.data)); }
+        } else {
+            fields.insert(p.name, String::from_utf8_lossy(&p.data).to_string());
+        }
+    }
+    if files.is_empty() { return err_json("400 Bad Request", "no files uploaded"); }
+    let max_bytes = kb.settings.read().unwrap().max_file_size_mb.saturating_mul(1024 * 1024);
+    let mut uploaded = Vec::new();
+    for (fname, data) in files {
+        if data.len() > max_bytes { return err_json("413 Payload Too Large", "file exceeds max_file_size_mb"); }
+        let id = simple_uuid();
+        // Never overwrite same-name files: prefix with unique id.
+        let safe_name = sanitize_filename(&fname);
+        let stored_name = format!("{}-{}", &id[..8], safe_name);
+        let dest = kb.resources().join("originals").join(&stored_name);
+        if let Err(e) = fs::write(&dest, &data) { return err_json("500 Internal Server Error", &e.to_string()); }
+        let ext = Path::new(&fname).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        let title = fields.get("title").filter(|s| !s.is_empty()).cloned()
+            .unwrap_or_else(|| Path::new(&fname).file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string());
+        let b = Book {
+            id: id.clone(), title,
+            original_filename: Some(stored_name.clone()),
+            author: fields.get("author").cloned(),
+            language: fields.get("language").cloned(),
+            subject: fields.get("subject").cloned(),
+            edition: fields.get("edition").cloned(),
+            category: fields.get("category").cloned(),
+            file_type: Some(ext),
+            file_size: Some(data.len() as i64),
+            total_pages: 0, total_chunks: 0, total_vectors: 0,
+            embedding_model: None, embedding_version: None, index_file: None,
+            status: "uploaded".into(), error_message: None,
+        };
+        if let Err(e) = db.insert_book(&b) { return err_json("500 Internal Server Error", &e.to_string()); }
+        let _ = db.insert_log(Some(&id), "uploaded", Some(&fname));
+        let background = kb.settings.read().unwrap().background_processing;
+        if background {
+            if let Err(e) = kb.enqueue(&id) {
+                let _ = db.insert_log(Some(&id), "failed", Some(&e));
+                let _ = db.update_book_status(&id, "failed", 0, 0, None, Some(&e), false);
+            }
+        } else if let Err(e) = index_book_with_state(&id, kb, state_ref()) {
+            let _ = db.insert_log(Some(&id), "failed", Some(&e));
+        }
+        uploaded.push(format!("{{\"id\":{},\"filename\":{},\"status\":{},\"size\":{}}}",
+            json_string(&id), json_string(&fname), json_string("uploaded"), data.len()));
+    }
+    ("200 OK".into(), ct, format!("{{\"ok\":true,\"uploaded\":[{}]}}", uploaded.join(",")))
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let base = Path::new(name).file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    base.chars().map(|c| if c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ') { c } else { '_' })
+        .collect::<String>()
+        .chars().take(180).collect()
+}
+
+thread_local! {
+    static CLIENT_HEADERS: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+}
+
+// Access to AppState for synchronous (non-background) indexing.
+static STATE_REF: std::sync::OnceLock<Arc<Mutex<AppState>>> = std::sync::OnceLock::new();
+fn state_ref() -> &'static Arc<Mutex<AppState>> { STATE_REF.get().expect("state not initialized") }
+
+fn index_book_with_state(book_id: &str, kb: &Arc<Pipeline>, state: &Arc<Mutex<AppState>>) -> Result<(), String> {
+    let embedder = make_embedder(state);
+    kb.index_book(book_id, embedder.as_ref())
+}
+
+fn route_view_book(id: &str, kb: &Arc<Pipeline>, db: &Arc<Mysql>) -> (String, String, String) {
+    let ct = json_ct();
+    match db.get_book(id) {
+        Ok(Some(b)) => {
+            let (index_kind, indexing_date, vector_count) = db.get_index_info(id).ok().flatten().unwrap_or(("".into(), "".into(), 0));
+            let chunks = db.get_chunks(Some(id)).unwrap_or_default();
+            let logs = db.get_logs(Some(id), 50).unwrap_or_default();
+            let chunks_json: Vec<String> = chunks.iter().take(20).map(|c| format!(
+                "{{\"id\":{},\"page_number\":{},\"chapter\":{},\"heading\":{},\"text\":{}}}",
+                json_string(&c.id), c.page_number, json_opt_str(&c.chapter),
+                json_opt_str(&c.heading), json_string(&c.text.chars().take(300).collect::<String>())
+            )).collect();
+            let logs_json: Vec<String> = logs.iter().map(|(_, _, action, msg)| format!(
+                "{{\"action\":{},\"message\":{}}}", json_string(action), json_string(msg)
+            )).collect();
+            ("200 OK".into(), ct, format!(
+                "{{\"ok\":true,\"book\":{{\"book_id\":{},\"book_name\":{},\"file_type\":{},\"file_size\":{},\"total_pages\":{},\"total_chunks\":{},\"total_vectors\":{},\"embedding_model\":{},\"indexing_date\":{},\"status\":{},\"index_kind\":{},\"indexed_vectors\":{},\"author\":{},\"language\":{},\"subject\":{},\"edition\":{},\"category\":{},\"error_message\":{}}},\"chunks\":[{}],\"logs\":[{}]}}",
+                json_string(&b.id), json_string(&b.title), json_opt_str(&b.file_type),
+                crate::json::json_opt_i64(&b.file_size), b.total_pages, b.total_chunks, b.total_vectors,
+                json_opt_str(&b.embedding_model), json_string(&indexing_date), json_string(&b.status),
+                json_string(&index_kind), vector_count,
+                json_opt_str(&b.author), json_opt_str(&b.language), json_opt_str(&b.subject),
+                json_opt_str(&b.edition), json_opt_str(&b.category), json_opt_str(&b.error_message),
+                chunks_json.join(","), logs_json.join(",")
+            ))
+        }
+        Ok(None) => err_json("404 Not Found", "book not found"),
+        Err(e) => err_json("500 Internal Server Error", &e),
+    }
+}
+
+fn route_reindex(id: &str, state: &Arc<Mutex<AppState>>) -> (String, String, String) {
+    let ct = json_ct();
+    let st = state.lock().unwrap();
+    let embedder = make_embedder(state);
+    match st.kb.reindex_book(id, true, embedder.as_ref()) {
+        Ok(msg) => ("200 OK".into(), ct, format!("{{\"ok\":true,\"status\":\"indexed\",\"message\":{}}}", json_string(&msg))),
+        Err(e) => err_json("500 Internal Server Error", &e),
+    }
+}
+
+fn route_delete(id: &str, kb: &Arc<Pipeline>) -> (String, String, String) {
+    match kb.delete_book(id) {
+        Ok(()) => ("200 OK".into(), json_ct(), "{\"ok\":true}".into()),
+        Err(e) => err_json("500 Internal Server Error", &e),
+    }
+}
+
+// ---------- Model server lifecycle (Rust-only) ----------
+fn build_context(sources: &[Json], legacy_context: &str) -> String {
+    if sources.is_empty() { return legacy_context.trim().to_string(); }
+    let mut out = String::new();
+    for (i, src) in sources.iter().enumerate() {
+        let idx = src.get_u64("index").unwrap_or((i + 1) as u64);
+        let title = src.get_str("title").unwrap_or("Unknown source");
+        let mut loc: Vec<String> = Vec::new();
+        if let Some(s) = src.get_str("chapter").filter(|s| !s.trim().is_empty()) { loc.push(s.trim().into()); }
+        if let Some(s) = src.get_str("heading").filter(|s| !s.trim().is_empty()) { loc.push(s.trim().into()); }
+        if let Some(p) = src.get_u64("page_number").filter(|p| *p > 0) { loc.push(format!("p.{}", p)); }
+        let text = src.get_str("text").unwrap_or("").trim();
+        if text.is_empty() { continue; }
+        let label = if loc.is_empty() { format!("[{}] {}", idx, title) }
+            else { format!("[{}] {} ({})", idx, title, loc.join(", ")) };
+        out.push_str(&label); out.push('\n'); out.push_str(text); out.push_str("\n\n");
+    }
+    out.trim_end().to_string()
+}
+
+fn ensure_ready(state: &Arc<Mutex<AppState>>) -> Result<(), String> {
+    {
+        let mut st = state.lock().unwrap();
+        if !llama_health(&st.settings) { ensure_llama_running(&mut st)?; }
+    }
+    let settings = { state.lock().unwrap().settings.clone() };
+    for _ in 0..30 {
+        if llama_health(&settings) { return Ok(()); }
+        thread::sleep(Duration::from_millis(500));
+    }
+    Err("Model server is starting. Please try again.".into())
+}
+
+fn ensure_llama_running(st: &mut AppState) -> Result<(), String> {
+    if llama_health(&st.settings) { return Ok(()); }
+    if !Path::new(&st.settings.model_path).exists() { return Err(format!("Model file not found: {}", st.settings.model_path)); }
+    if !Path::new(&st.settings.llama_server_exe).exists() { return Err(format!("llama-server.exe not found: {}", st.settings.llama_server_exe)); }
+    let mut cmd = Command::new(&st.settings.llama_server_exe);
+    cmd.arg("-m").arg(&st.settings.model_path)
+        .arg("--host").arg(&st.settings.llama_host)
+        .arg("--port").arg(st.settings.llama_port.to_string())
+        .arg("-c").arg(st.settings.ctx_size.to_string());
+    if st.settings.threads > 0 { cmd.arg("-t").arg(st.settings.threads.to_string()); }
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    st.llama_child = Some(cmd.spawn().map_err(|e| format!("Failed to start llama-server: {}", e))?);
+    Ok(())
+}
+
+fn ensure_embed_running(st: &mut AppState, model_path: &str) -> Result<String, String> {
+    let embed_port = st.settings.llama_port.saturating_add(1);
+    let addr = format!("{}:{}", st.settings.llama_host, embed_port);
+    if llama_health_at(&addr) && st.embed_model_path == model_path { return Ok(addr); }
+    stop_embed(st);
+    if !Path::new(&st.settings.llama_server_exe).exists() {
+        return Err(format!("llama-server.exe not found: {}", st.settings.llama_server_exe));
+    }
+    let mut cmd = Command::new(&st.settings.llama_server_exe);
+    cmd.arg("-m").arg(model_path)
+        .arg("--host").arg(&st.settings.llama_host)
+        .arg("--port").arg(embed_port.to_string())
+        .arg("-c").arg(st.settings.ctx_size.to_string())
+        .arg("--embeddings");
+    if st.settings.threads > 0 { cmd.arg("-t").arg(st.settings.threads.to_string()); }
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    st.embed_child = Some(cmd.spawn().map_err(|e| format!("Failed to start embedding llama-server: {}", e))?);
+    st.embed_model_path = model_path.to_string();
+    for _ in 0..40 {
+        if llama_health_at(&addr) { return Ok(addr); }
+        thread::sleep(Duration::from_millis(500));
+    }
+    Err("Embedding model server is starting. Please try again.".into())
+}
+
+fn stop_llama(st: &mut AppState) {
+    if let Some(mut c) = st.llama_child.take() { let _ = c.kill(); let _ = c.wait(); }
+}
+fn stop_embed(st: &mut AppState) {
+    if let Some(mut c) = st.embed_child.take() { let _ = c.kill(); let _ = c.wait(); }
+    st.embed_model_path.clear();
+}
+fn llama_health(s: &Settings) -> bool { llama_health_at(&format!("{}:{}", s.llama_host, s.llama_port)) }
+fn llama_health_at(addr: &str) -> bool {
+    use std::io::{Read, Write};
+    let mut stream = match std::net::TcpStream::connect_timeout(&addr.parse().unwrap(), Duration::from_millis(600)) {
+        Ok(s) => s, Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
+    let req = format!("GET /health HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", addr);
+    if stream.write_all(req.as_bytes()).is_err() { return false; }
+    let mut resp = String::new();
+    let _ = stream.read_to_string(&mut resp);
+    resp.starts_with("HTTP/1.1 200") || resp.starts_with("HTTP/1.0 200")
+}
+
+fn call_llama_chat(s: &Settings, message: &str, context: &str, grounded: bool) -> Result<String, String> {
+    let mut system = s.system_prompt.clone();
+    system.push_str("\n\nGrounding rules for MADAR scientific answers:");
+    if grounded && !context.trim().is_empty() {
+        system.push_str("\n- Use ONLY the Knowledge Base excerpts provided below as factual support.");
+        system.push_str("\n- Combine and reason over the excerpts, and cite source markers like [1] when used.");
+        system.push_str("\n- Never invent facts or use outside knowledge.");
+        system.push_str("\n- If the excerpts do not contain enough information, say clearly: \"");
+        system.push_str(GROUNDING_REFUSAL); system.push_str("\"");
+        system.push_str("\n\nKnowledge Base excerpts:\n");
+        system.push_str(context.trim());
+    } else {
+        system.push_str("\n- No relevant Knowledge Base excerpts were found for this question.");
+        system.push_str("\n- Reply that there is not enough information in the Knowledge Base to answer, and do not invent facts.");
+    }
+    let payload = format!(
+        "{{\"model\":\"local-model\",\"messages\":[{{\"role\":\"system\",\"content\":{}}},{{\"role\":\"user\",\"content\":{}}}],\"temperature\":{},\"max_tokens\":{},\"stream\":false}}",
+        json_string(&system), json_string(message), s.temperature, s.max_tokens
+    );
+    let addr = format!("{}:{}", s.llama_host, s.llama_port);
+    let body = http_json_request_at(&addr, "/v1/chat/completions", &payload, 180)?;
+    let root = Json::parse(&body).ok_or_else(|| "Could not parse model response".to_string())?;
+    if let Some(err) = json_error_message(&root) { return Err(err); }
+    root.get("choices").and_then(|v| v.as_array()).and_then(|a| a.first())
+        .and_then(|c| c.get("message")).and_then(|m| m.get("content")).and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| root.get("content").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .ok_or_else(|| "Could not parse model response".to_string())
+}
+
+fn call_llama_embeddings(addr: &str, model: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>, String> {
+    let model_name = if model.trim().is_empty() { "local-model" } else { model.trim() };
+    let input_json = if inputs.len() == 1 { json_string(&inputs[0]) }
+        else { format!("[{}]", inputs.iter().map(|v| json_string(v)).collect::<Vec<_>>().join(",")) };
+    let payload = format!("{{\"model\":{},\"input\":{}}}", json_string(model_name), input_json);
+    let body = http_json_request_at(addr, "/v1/embeddings", &payload, 120)?;
+    let root = Json::parse(&body).ok_or_else(|| "Could not parse embeddings response".to_string())?;
+    if let Some(err) = json_error_message(&root) { return Err(err); }
+    if let Some(data) = root.get("data").and_then(|v| v.as_array()) {
+        let mut out = Vec::new();
+        for item in data {
+            if let Some(vec) = item.get("embedding").and_then(|v| v.as_array()) {
+                let nums: Option<Vec<f32>> = vec.iter().map(|n| n.as_f64().map(|x| x as f32)).collect();
+                if let Some(nums) = nums { out.push(nums); }
+            }
+        }
+        if !out.is_empty() { return Ok(out); }
+    }
+    Err("Embedding server returned no vector".to_string())
+}
+
+fn json_error_message(root: &Json) -> Option<String> {
+    match root.get("error")? {
+        Json::Str(s) => Some(s.clone()),
+        obj @ Json::Obj(_) => obj.get("message").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        _ => None,
+    }
+}
+
+fn load_settings(path: &Path) -> Settings {
+    if let Ok(s) = fs::read_to_string(path) { return Settings::from_json_or_defaults(&s); }
+    let d = Settings::defaults();
+    let _ = save_settings(path, &d);
+    d
+}
+fn save_settings(path: &Path, s: &Settings) -> Result<(), String> {
+    if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+    fs::write(path, s.to_json()).map_err(|e| e.to_string())
+}
+fn project_root() -> PathBuf {
+    if let Some(exe) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+        let mut cur = exe;
+        for _ in 0..6 {
+            if cur.join("manage.py").exists() { return cur; }
+            if !cur.pop() { break; }
+        }
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut cur = cwd.clone();
+    for _ in 0..6 {
+        if cur.join("manage.py").exists() { return cur; }
+        if !cur.pop() { break; }
+    }
+    cwd
+}
+
+

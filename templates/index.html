@@ -1,0 +1,516 @@
+﻿{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Madar</title>
+  <link rel="stylesheet" href="{% static 'css/style.css' %}">
+</head>
+<body>
+  <div class="app" id="app">
+    <aside class="sidebar" id="sidebar" aria-label="Sidebar">
+      <div class="sidebar-top">
+        <button class="menu-btn" id="toggleSidebar" type="button" aria-label="Toggle sidebar" aria-expanded="true" aria-controls="sidebarNav">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M4 7h16M4 12h16M4 17h16"/>
+          </svg>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebarNav">
+        <a class="nav-item {% if active_page == 'messages' %}is-active{% endif %}" href="/?page=messages" title="Messages">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          </span>
+          <span class="nav-label">Messages</span>
+        </a>
+        <a class="nav-item {% if active_page == 'knowledge-base' %}is-active{% endif %}" href="/?page=knowledge-base" title="Knowledge Base">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>
+          <span class="nav-label">Knowledge Base</span>
+        </a>
+        <a class="nav-item {% if active_page == 'fast-aq' %}is-active{% endif %}" href="/?page=fast-aq" title="Fast A&Q">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
+          <span class="nav-label">Fast A&amp;Q</span>
+        </a>
+        <a class="nav-item {% if active_page == 'aq-log' %}is-active{% endif %}" href="/?page=aq-log" title="A&Q Log">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
+          <span class="nav-label">A&amp;Q Log</span>
+        </a>
+        <a class="nav-item {% if active_page == 'bot-panel' %}is-active{% endif %}" href="/?page=bot-panel" title="Bot Panel">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 9h.01M16 9h.01M9 14h6"/></svg></span>
+          <span class="nav-label">Bot Panel</span>
+        </a>
+        <a class="nav-item {% if active_page == 'model-panel' %}is-active{% endif %}" href="/?page=model-panel" title="Model Panel">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l9 4.5v11L12 22l-9-4.5v-11L12 2z"/><path d="M12 22v-11"/><path d="M21 6.5l-9 5.5-9-5.5"/></svg></span>
+          <span class="nav-label">Model Panel</span>
+        </a>
+        <a class="nav-item {% if active_page == 'events' %}is-active{% endif %}" href="/?page=events" title="Events">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>
+          <span class="nav-label">Events</span>
+        </a>
+        <a class="nav-item {% if active_page == 'users' %}is-active{% endif %}" href="/?page=users" title="Users">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+          <span class="nav-label">Users</span>
+        </a>
+        <a class="nav-item {% if active_page == 'permissions' %}is-active{% endif %}" href="/?page=permissions" title="Permissions">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></span>
+          <span class="nav-label">Permissions</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+
+      <div class="sidebar-bottom">
+        <a class="nav-item {% if active_page == 'settings' %}is-active{% endif %}" href="/?page=settings" title="Settings">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.04 1.55V21a2 2 0 0 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.53 15a1.7 1.7 0 0 0-1.55-1.04H2.9a2 2 0 0 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.53a1.7 1.7 0 0 0 1-.04h.04A1.7 1.7 0 0 0 11.04 2.9V2.8a2 2 0 0 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 20.47 9a1.7 1.7 0 0 0 1.55 1.04h.18a2 2 0 0 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/></svg></span>
+          <span class="nav-label">Settings</span>
+        </a>
+      </div>
+    </aside>
+
+    <main class="main" id="main">
+      {% if active_page == 'messages' %}
+      <section class="chat-shell" aria-label="Messages">
+        <header class="chat-header">
+          <div class="chat-header-left">
+            <div class="chat-title-wrap">
+              <h1 class="chat-title">Messages</h1>
+              <p class="chat-subtitle">Grounded answers from Knowledge Base + local model reasoning</p>
+            </div>
+          </div>
+          <div class="chat-header-right">
+            <span class="chat-pill" id="modelStatusPill">Checking model...</span>
+          </div>
+        </header>
+
+        <div class="chat-body" id="chatBody">
+          <div class="chat-day"><span>Today</span></div>
+          <div class="msg-row msg-row-in">
+            <div class="msg-avatar" aria-hidden="true">M</div>
+            <div class="msg-bubble">
+              <p class="msg-text">سلام. سؤال علمی خود را بپرسید؛ پاسخ فقط بر اساس منابع Knowledge Base تهیه می‌شود.</p>
+              <span class="msg-time">ready</span>
+            </div>
+          </div>
+        </div>
+
+        <footer class="chat-composer">
+          <form id="chatForm" class="chat-form" autocomplete="off">
+            {% csrf_token %}
+            <button class="composer-icon-btn" type="button" aria-label="Attach" disabled>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-8.49 8.49a5 5 0 01-7.07-7.07l8.49-8.49a3.5 3.5 0 014.95 4.95l-8.49 8.49a2 2 0 01-2.83-2.83l7.78-7.78"/></svg>
+            </button>
+            <input class="composer-input" id="chatInput" type="text" placeholder="Write a message..." aria-label="Write a message">
+            <button class="composer-send" id="chatSend" type="submit" aria-label="Send">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+            </button>
+          </form>
+        </footer>
+      </section>
+
+      {% elif active_page == 'knowledge-base' %}
+      <section class="panel-shell kb-shell" aria-label="Knowledge Base">
+        <header class="panel-header">
+          <div>
+            <h1 class="chat-title">Knowledge Base</h1>
+            <p class="chat-subtitle">Manage, upload, categorize and track scientific resources</p>
+          </div>
+          <div class="kb-header-meta">
+            <span class="chat-pill" id="kbIndexPill">Index v{{ kb_settings.index_version }} · {{ kb_resources|length }} resource(s)</span>
+            {% if kb_stale_answers or kb_stale_packs %}
+            <span class="kb-stale-pill">{{ kb_stale_answers }} answer(s) / {{ kb_stale_packs }} pack(s) need review</span>
+            {% endif %}
+          </div>
+        </header>
+        <div class="panel-body kb-body">
+          <form id="kbUploadForm" class="kb-upload" enctype="multipart/form-data">
+            {% csrf_token %}
+            <div class="kb-section-title">Upload scientific resources (PDF, TXT, DOCX — multiple books allowed)</div>
+            <div class="settings-grid kb-upload-grid">
+              <label class="field">
+                <span class="field-label">Book / resource title (single file)</span>
+                <input class="field-input" id="kbTitle" name="title" type="text" placeholder="Defaults to file name">
+              </label>
+              <label class="field">
+                <span class="field-label">Author</span>
+                <input class="field-input" id="kbAuthor" name="author" type="text">
+              </label>
+              <label class="field">
+                <span class="field-label">Language</span>
+                <select class="field-input" id="kbLanguage" name="language">
+                  {% for value, label in kb_choices.language %}
+                  <option value="{{ value }}" {% if value == 'fa' %}selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">Subject</span>
+                <input class="field-input" id="kbSubject" name="subject" type="text">
+              </label>
+              <label class="field">
+                <span class="field-label">Edition / version</span>
+                <input class="field-input" id="kbEdition" name="edition" type="text">
+              </label>
+              <label class="field">
+                <span class="field-label">Category</span>
+                <select class="field-input" id="kbCategory" name="category">
+                  {% for value, label in kb_categories %}
+                  <option value="{{ value }}">{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <label class="field field-full">
+                <span class="field-label">Files (max {{ kb_settings.max_file_size_mb }} MB each)</span>
+                <input class="field-input" id="kbFiles" name="files" type="file" multiple accept=".pdf,.txt,.docx,.md,.markdown,.csv,.json,.jsonl,.xml,.html,.htm,.log,.rst,.yaml,.yml">
+              </label>
+            </div>
+            <div class="settings-actions">
+              <button class="btn-primary" type="submit" id="kbUploadBtn">Upload &amp; process</button>
+              <span class="settings-note" id="kbUploadNote">Originals are stored privately in <code>resources/originals</code> and never served over HTTP. Processing uses Model Panel → Knowledge Base Settings.</span>
+            </div>
+          </form>
+
+          <div class="kb-list-head">
+            <h2>Resources</h2>
+            <span class="settings-note" id="kbCount">{{ kb_resources|length }} item(s) · index v{{ kb_settings.index_version }}</span>
+          </div>
+          <div class="kb-table-wrap">
+            <table class="kb-table">
+              <thead>
+                <tr>
+                  <th>Title / Author / Subject</th>
+                  <th>Category</th>
+                  <th>Language / Edition</th>
+                  <th>Original file</th>
+                  <th>Size</th>
+                  <th>Status</th>
+                  <th>Pages / Chapters / Chunks</th>
+                  <th>Active</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="kbResourcesBody">
+                {% for r in kb_resources %}
+                <tr data-resource-id="{{ r.id }}">
+                  <td>
+                    <div class="kb-title">{{ r.title }}</div>
+                    <div class="kb-subline">{{ r.author }}{% if r.subject %} · {{ r.subject }}{% endif %}</div>
+                    {% if r.error_message %}<div class="kb-error">{{ r.error_message }}</div>{% endif %}
+                  </td>
+                  <td><span class="kb-cat">{{ r.get_category_display }}</span></td>
+                  <td>{{ r.get_language_display }}{% if r.edition %} · {{ r.edition }}{% endif %}</td>
+                  <td class="kb-mono">{{ r.original_filename }}</td>
+                  <td>{{ r.file_size }} B</td>
+                  <td><span class="kb-status kb-status-{{ r.status }}">{{ r.get_status_display }}</span><div class="kb-subline">v{{ r.index_version }}</div></td>
+                  <td>{{ r.page_count }} / {{ r.chapter_count }} / {{ r.chunk_count }}</td>
+                  <td><input type="checkbox" class="kb-active-toggle" data-id="{{ r.id }}" {% if r.is_active %}checked{% endif %} aria-label="Active"></td>
+                  <td class="kb-actions">
+                    <button type="button" class="kb-action-btn" data-action="edit" data-id="{{ r.id }}">Edit</button>
+                    <button type="button" class="kb-action-btn" data-action="reprocess" data-id="{{ r.id }}">Reprocess</button>
+                    <button type="button" class="kb-action-btn kb-action-danger" data-action="delete" data-id="{{ r.id }}">Delete</button>
+                  </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="9" class="kb-empty">No resources yet. Upload a scientific file above.</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="kb-bottom-grid">
+            <div class="kb-card">
+              <div class="kb-section-title">Fast Knowledge search (settings-driven)</div>
+              <form id="kbSearchForm" class="kb-search-form">
+                {% csrf_token %}
+                <input class="field-input" id="kbSearchInput" type="text" placeholder="Search indexed knowledge chunks...">
+                <button class="btn-primary" type="submit">Search</button>
+              </form>
+              <div id="kbSearchResults" class="kb-search-results settings-note">Uses {{ kb_settings.get_search_method_display }}, Top-K {{ kb_settings.top_k }}, min score {{ kb_settings.min_score }}.</div>
+            </div>
+            <div class="kb-card">
+              <div class="kb-section-title">Recent Knowledge Base events</div>
+              <div id="kbLogList" class="kb-log-list">
+                {% for log in kb_logs %}
+                <div class="kb-log-row"><span class="kb-log-action">{{ log.action }}</span><span>{{ log.message }}</span></div>
+                {% empty %}
+                <div class="settings-note">No events yet.</div>
+                {% endfor %}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <dialog id="kbEditDialog" class="kb-dialog">
+        <form id="kbEditForm" method="dialog">
+          {% csrf_token %}
+          <h2>Edit resource</h2>
+          <div class="settings-grid">
+            <label class="field"><span class="field-label">Title</span><input class="field-input" id="editTitle" name="title" required></label>
+            <label class="field"><span class="field-label">Author</span><input class="field-input" id="editAuthor" name="author"></label>
+            <label class="field"><span class="field-label">Language</span>
+              <select class="field-input" id="editLanguage" name="language">
+                {% for value, label in kb_choices.language %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+              </select>
+            </label>
+            <label class="field"><span class="field-label">Subject</span><input class="field-input" id="editSubject" name="subject"></label>
+            <label class="field"><span class="field-label">Edition</span><input class="field-input" id="editEdition" name="edition"></label>
+            <label class="field"><span class="field-label">Category</span>
+              <select class="field-input" id="editCategory" name="category">
+                {% for value, label in kb_categories %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+              </select>
+            </label>
+          </div>
+          <div class="settings-actions">
+            <button class="btn-primary" type="submit">Save changes</button>
+            <button class="btn-secondary" type="button" id="kbEditCancel">Cancel</button>
+          </div>
+        </form>
+      </dialog>
+
+      {% elif active_page == 'model-panel' %}
+      <section class="panel-shell" aria-label="Model Panel">
+        <div class="panel-header">
+          <div>
+            <h1 class="chat-title">Model Panel</h1>
+            <p class="chat-subtitle">Model settings (Rust core) &amp; Knowledge Base settings (database)</p>
+          </div>
+          <span class="chat-pill" id="modelStatusPill">Checking model...</span>
+        </div>
+
+        <div class="tab-bar" role="tablist" aria-label="Model Panel sections">
+          <button class="tab-btn is-active" type="button" role="tab" id="tabModelSettings" aria-selected="true" aria-controls="tabPanelModel" data-tab="model-settings">Model Settings</button>
+          <button class="tab-btn" type="button" role="tab" id="tabKbSettings" aria-selected="false" aria-controls="tabPanelKb" data-tab="kb-settings">Knowledge Base Settings</button>
+        </div>
+
+        <div class="panel-body tab-panel is-active" id="tabPanelModel" role="tabpanel" aria-labelledby="tabModelSettings" data-tab-panel="model-settings">
+          <form id="modelSettingsForm" class="settings-form">
+            {% csrf_token %}
+            <div class="settings-grid">
+              <label class="field">
+                <span class="field-label">Model path</span>
+                <input class="field-input" id="set_model_path" name="model_path" type="text" spellcheck="false">
+              </label>
+              <label class="field">
+                <span class="field-label">llama-server.exe path</span>
+                <input class="field-input" id="set_llama_server_exe" name="llama_server_exe" type="text" spellcheck="false">
+              </label>
+              <label class="field">
+                <span class="field-label">Host</span>
+                <input class="field-input" id="set_llama_host" name="llama_host" type="text" spellcheck="false">
+              </label>
+              <label class="field">
+                <span class="field-label">Port</span>
+                <input class="field-input" id="set_llama_port" name="llama_port" type="number" min="1" max="65535">
+              </label>
+              <label class="field">
+                <span class="field-label">Context size</span>
+                <input class="field-input" id="set_ctx_size" name="ctx_size" type="number" min="256" step="256">
+              </label>
+              <label class="field">
+                <span class="field-label">Threads (0 = auto)</span>
+                <input class="field-input" id="set_threads" name="threads" type="number" min="0">
+              </label>
+              <label class="field">
+                <span class="field-label">Temperature</span>
+                <input class="field-input" id="set_temperature" name="temperature" type="number" min="0" max="2" step="0.1">
+              </label>
+              <label class="field">
+                <span class="field-label">Max tokens</span>
+                <input class="field-input" id="set_max_tokens" name="max_tokens" type="number" min="1" step="1">
+              </label>
+              <label class="field field-full">
+                <span class="field-label">System prompt</span>
+                <textarea class="field-input field-textarea" id="set_system_prompt" name="system_prompt" rows="4"></textarea>
+              </label>
+            </div>
+            <div class="settings-actions">
+              <button class="btn-primary" type="submit" id="saveSettingsBtn">Save settings</button>
+              <span class="settings-note" id="settingsNote">Settings are saved by Rust model core (`model_core/settings.json`).</span>
+            </div>
+          </form>
+        </div>
+
+        <div class="panel-body tab-panel" id="tabPanelKb" role="tabpanel" aria-labelledby="tabKbSettings" data-tab-panel="kb-settings" hidden>
+          <form id="kbSettingsForm" class="settings-form">
+            {% csrf_token %}
+            <div class="settings-section-title">Embedding &amp; chunking</div>
+            <div class="settings-grid">
+              <label class="field">
+                <span class="field-label">Embedding model</span>
+                <select class="field-input" id="kb_embedding_model" name="embedding_model">
+                  {% for value, label in kb_choices.embedding_model %}
+                  <option value="{{ value }}">{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">Custom embedding model path</span>
+                <input class="field-input" id="kb_embedding_model_path" name="embedding_model_path" type="text" spellcheck="false" placeholder="Only for custom GGUF embedding model">
+              </label>
+              <label class="field">
+                <span class="field-label">Chunk size (characters)</span>
+                <input class="field-input" id="kb_chunk_size" name="chunk_size" type="number" min="64" step="64">
+              </label>
+              <label class="field">
+                <span class="field-label">Chunk overlap (characters)</span>
+                <input class="field-input" id="kb_chunk_overlap" name="chunk_overlap" type="number" min="0" step="16">
+              </label>
+            </div>
+
+            <div class="settings-section-title">Retrieval &amp; reranking</div>
+            <div class="settings-grid">
+              <label class="field">
+                <span class="field-label">Top-K results</span>
+                <input class="field-input" id="kb_top_k" name="top_k" type="number" min="1" max="100">
+              </label>
+              <label class="field">
+                <span class="field-label">Minimum relevance score (0 - 1)</span>
+                <input class="field-input" id="kb_min_score" name="min_score" type="number" min="0" max="1" step="0.01">
+              </label>
+              <label class="field">
+                <span class="field-label">Search method</span>
+                <select class="field-input" id="kb_search_method" name="search_method">
+                  {% for value, label in kb_choices.search_method %}
+                  <option value="{{ value }}">{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <div class="field">
+                <span class="field-label">Reranking</span>
+                <label class="check-row"><input type="checkbox" id="kb_rerank_enabled" name="rerank_enabled"> Enable reranking</label>
+                <select class="field-input" id="kb_rerank_model" name="rerank_model">
+                  {% for value, label in kb_choices.rerank_model %}
+                  <option value="{{ value }}">{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+
+            <div class="settings-section-title">Processing &amp; file limits</div>
+            <div class="settings-grid">
+              <label class="field">
+                <span class="field-label">Concurrent workers (1 - 16)</span>
+                <input class="field-input" id="kb_max_workers" name="max_workers" type="number" min="1" max="16">
+              </label>
+              <label class="field">
+                <span class="field-label">Max file size (MB)</span>
+                <input class="field-input" id="kb_max_file_size_mb" name="max_file_size_mb" type="number" min="1" max="4096">
+              </label>
+              <label class="field check-row field-full">
+                <input type="checkbox" id="kb_background_processing" name="background_processing"> Background processing
+              </label>
+            </div>
+
+            <div class="settings-section-title">Indexing</div>
+            <div class="settings-grid">
+              <label class="field">
+                <span class="field-label">Index format</span>
+                <select class="field-input" id="kb_index_format" name="index_format">
+                  {% for value, label in kb_choices.index_format %}
+                  <option value="{{ value }}">{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <div class="field">
+                <span class="field-label">Index status</span>
+                <div class="settings-note" id="kbIndexInfo">Version {{ kb_settings.index_version }} · format {{ kb_settings.index_format }}</div>
+              </div>
+              <label class="field check-row">
+                <input type="checkbox" id="kb_auto_index_on_upload" name="auto_index_on_upload"> Index automatically on upload
+              </label>
+              <label class="field check-row">
+                <input type="checkbox" id="kb_rebuild_index_on_settings_change" name="rebuild_index_on_settings_change"> Rebuild index when settings change
+              </label>
+            </div>
+
+            <div class="settings-actions">
+              <button class="btn-primary" type="submit" id="saveKbSettingsBtn">Save Knowledge Base settings</button>
+              <button class="btn-secondary" type="button" id="rebuildIndexBtn">Rebuild index now</button>
+              <span class="settings-note" id="kbSettingsNote">Saved in database; the knowledge processing pipeline reads these values.</span>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      {% elif active_page == 'fast-aq' %}
+      <section class="panel-shell" aria-label="Fast A&Q">
+        <header class="panel-header">
+          <div>
+            <h1 class="chat-title">Fast A&amp;Q</h1>
+            <p class="chat-subtitle">Direct passage retrieval (Fast Knowledge) using current Knowledge Base settings</p>
+          </div>
+          <span class="chat-pill" id="modelStatusPill">Checking model...</span>
+        </header>
+        <div class="panel-body">
+          <form id="kbSearchForm" class="kb-search-form">
+            {% csrf_token %}
+            <input class="field-input" id="kbSearchInput" type="text" placeholder="Enter a scientific query...">
+            <button class="btn-primary" type="submit">Retrieve</button>
+          </form>
+          <div id="kbSearchResults" class="kb-search-results settings-note">
+            Method: {{ kb_settings.get_search_method_display }} · Top-K {{ kb_settings.top_k }} · min score {{ kb_settings.min_score }} · reranking {{ kb_settings.rerank_enabled|yesno:"on,off" }}.
+          </div>
+        </div>
+      </section>
+
+      {% elif active_page == 'aq-log' %}
+      <section class="panel-shell" aria-label="A&Q Log">
+        <header class="panel-header">
+          <div>
+            <h1 class="chat-title">A&amp;Q Log</h1>
+            <p class="chat-subtitle">Recorded answers and their Knowledge Base source validity ({{ kb_stale_answers }} need review)</p>
+          </div>
+        </header>
+        <div class="panel-body">
+          <div class="kb-table-wrap">
+            <table class="kb-table">
+              <thead><tr><th>Question</th><th>Answer</th><th>Sources</th><th>Validity</th><th>Created</th></tr></thead>
+              <tbody>
+                {% for a in kb_answers %}
+                <tr>
+                  <td>{{ a.question|truncatechars:140 }}</td>
+                  <td>{{ a.answer|truncatechars:200 }}</td>
+                  <td class="kb-mono">{{ a.source_resource_ids|length }}</td>
+                  <td><span class="kb-status kb-status-{{ a.status }}">{{ a.get_status_display }}</span></td>
+                  <td>{{ a.created_at|date:"Y-m-d H:i" }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="5" class="kb-empty">No answers recorded yet.</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      {% elif active_page == 'events' %}
+      <section class="panel-shell" aria-label="Events">
+        <header class="panel-header">
+          <div>
+            <h1 class="chat-title">Events</h1>
+            <p class="chat-subtitle">Indexing, settings, validity review and resource activity log</p>
+          </div>
+        </header>
+        <div class="panel-body">
+          <div class="kb-log-list">
+            {% for log in kb_logs %}
+            <div class="kb-log-row"><span class="kb-log-action">{{ log.action }}</span><span>{{ log.message }}</span><span class="kb-log-time">{{ log.created_at|date:"Y-m-d H:i:s" }}</span></div>
+            {% empty %}
+            <div class="settings-note">No events yet.</div>
+            {% endfor %}
+          </div>
+        </div>
+      </section>
+
+      {% else %}
+      <div class="page-surface">
+        <h1 class="page-title">{{ page_title }}</h1>
+      </div>
+      {% endif %}
+    </main>
+  </div>
+  <script src="{% static 'js/app.js' %}"></script>
+</body>
+</html>

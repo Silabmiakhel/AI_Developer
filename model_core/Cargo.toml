@@ -1,0 +1,19 @@
+﻿[package]
+name = "madar-model-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# FAISS C API bindings + vendored source built from source via cmake (static).
+# Vendored locally under vendor/faiss-sys so the BLAS/MKL requirements can be
+# satisfied without system dependencies. Provides the faiss_c static library
+# that the FFI wrappers in src/faiss.rs link against.
+faiss-sys = { path = "vendor/faiss-sys", features = ["static"], default-features = false }
+# Synchronous MySQL client (pure Rust) for the canonical KB/vector metadata store.
+mysql = "28"
+# Document extraction (pure Rust): PDF, DOCX (ZIP), XML.
+lopdf = "0.40"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
+# BLAKE2b for deterministic offline hash embeddings.
+blake2 = "0.10"

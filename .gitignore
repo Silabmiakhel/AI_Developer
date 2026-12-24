@@ -1,0 +1,33 @@
+# Uploaded scientific resources (never push to GitHub)
+/resources/**
+!/resources/.gitkeep
+!/resources/**/.gitkeep
+
+# Runtime files
+/venv/
+/.run/
+__pycache__/
+*.py[cod]
+db.sqlite3
+.env
+.env.local
+.env.*
+!.env.example
+target/
+
+
+resources/
+*.gguf
+*.index
+*.log
+*.sql
+.tools/
+
+*.dll
+*.lib
+*.a
+*.exe
+*.obj
+*.pdb
+
+/model_core/settings.json

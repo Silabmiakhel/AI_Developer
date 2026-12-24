@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+target/
+venv/
+__pycache__/
+resources/
+*.gguf
+*.index
+*.log
+*.sql
