@@ -7,9 +7,9 @@ use crate::fast_aq_snapshot;
 static SNAPSHOT_HITS: AtomicU64 = AtomicU64::new(0);
 static SNAPSHOT_SAVE_ERRORS: AtomicU64 = AtomicU64::new(0);
 pub fn snapshot_stats() -> (u64,u64) { (SNAPSHOT_HITS.load(Ordering::Relaxed), SNAPSHOT_SAVE_ERRORS.load(Ordering::Relaxed)) }
-use std::time::{Instant, Duration};
+use std::time::Duration;
 
-struct Resident { key: String, generation: u64, built: Instant, index: FaissStore }
+struct Resident { key: String, fingerprint: String, generation: u64, index: FaissStore }
 static CACHE: OnceLock<ArcSwapOption<Resident>> = OnceLock::new();
 static BUILD: Mutex<()> = Mutex::new(());
 static PUBLISH: Mutex<()> = Mutex::new(());
@@ -71,6 +71,7 @@ where F: Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> + ?Sized {
             return Some(());
         }
         let snapshot_key = fast_aq_snapshot::fingerprint(&key, &questions);
+        if cache().load_full().is_some_and(|r| r.fingerprint == snapshot_key && r.generation == generation) { return Some(()); }
         let mut index = fast_aq_snapshot::load(&snapshot_key, &questions);
         if index.is_some() {
             SNAPSHOT_HITS.fetch_add(1, Ordering::Relaxed);
@@ -97,7 +98,7 @@ where F: Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> + ?Sized {
             }
         }
         }
-        let next = Arc::new(Resident { key: key.clone(), generation, built: Instant::now(), index: index? });
+        let next = Arc::new(Resident { key: key.clone(), generation, fingerprint: snapshot_key, index: index? });
         let _publish = PUBLISH.lock().ok()?;
         if GENERATION.load(Ordering::Acquire) == generation { cache().store(Some(next)); }
 
