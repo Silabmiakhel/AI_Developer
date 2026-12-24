@@ -9,3 +9,5 @@ pub mod edge;
 pub mod compatibility;
 
 pub mod id_adapter;
+
+pub mod dependency_gate;
