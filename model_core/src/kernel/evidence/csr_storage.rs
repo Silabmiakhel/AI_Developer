@@ -83,3 +83,36 @@ mod tests {
         assert!(CsrStorage::from_rows(2,1,0,[vec![id(1)],vec![]]).is_err());
     }
 }
+
+impl CsrStorage {
+    /// FN-UEGDI-053: copy validated graph adjacency into immutable CSR.
+    /// Identity mapping remains owned by the source; no publication contract yet.
+    pub(super) fn from_graph<R: super::registry_contract::RegistryContract>(
+        graph: &super::numeric_graph::SharedGraph<R>, budget: usize,
+    ) -> Result<Self, &'static str> {
+        let report = graph.memory_report()?;
+        Self::from_rows(report.nodes, report.edges, budget, graph.validated_rows()?)
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+    use super::super::numeric_graph::NumericGraph;
+
+    #[test]
+    fn export_preserves_edges_and_isolated_nodes() {
+        let mut graph=NumericGraph::new(4,3,32);
+        for key in ["a","b","c","d"] { graph.register(key).unwrap(); }
+        graph.connect("c","a").unwrap();
+        graph.connect("c","b").unwrap();
+        let csr=CsrStorage::from_graph(&graph,128).unwrap();
+        assert_eq!(csr.node_count(),4);
+        assert_eq!(csr.edge_count(),2);
+        assert_eq!(csr.neighbors(graph.dense_id("c").unwrap()),
+            Some(&[graph.dense_id("a").unwrap(),graph.dense_id("b").unwrap()][..]));
+        assert_eq!(csr.neighbors(graph.dense_id("d").unwrap()),Some(&[][..]));
+        assert!(CsrStorage::from_graph(&graph,0).is_err());
+        graph.validate().unwrap();
+    }
+}
