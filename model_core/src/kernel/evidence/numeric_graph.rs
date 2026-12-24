@@ -1,5 +1,5 @@
 use super::interning::{IdentityRegistry, NodeId};
-use std::collections::HashSet;
+use std::collections::{HashSet, HashMap, VecDeque};
 
 /// Prototype: register nodes explicitly before connecting them.
 pub struct NumericGraph {
@@ -35,6 +35,49 @@ impl NumericGraph {
         false
     }
 
+    fn affected_ids(&self, root: NodeId) -> HashSet<NodeId> {
+        let mut seen = HashSet::from([root]);
+        let mut queue = VecDeque::from([root]);
+        while let Some(n) = queue.pop_front() {
+            for &child in &self.reverse[n.index()] {
+                if seen.insert(child) { queue.push_back(child); }
+            }
+        }
+        seen
+    }
+
+    pub fn affected(&self, root: &str) -> HashSet<String> {
+        self.registry.lookup(root).map(|id| {
+            self.affected_ids(id).into_iter()
+                .map(|n| self.registry.resolve(n).expect("registered node").to_owned()).collect()
+        }).unwrap_or_default()
+    }
+
+    pub fn impact_order(&self, root: &str) -> Result<Vec<String>, &'static str> {
+        let Some(root) = self.registry.lookup(root) else { return Ok(Vec::new()); };
+        let affected = self.affected_ids(root);
+        let mut degree: HashMap<NodeId, usize> = affected.iter().map(|&n| (n, 0)).collect();
+        for &n in &affected {
+            for child in &self.reverse[n.index()] {
+                if let Some(d) = degree.get_mut(child) { *d += 1; }
+            }
+        }
+        let mut ready: VecDeque<NodeId> = degree.iter()
+            .filter_map(|(&n,&d)| (d == 0).then_some(n)).collect();
+        let mut order = Vec::with_capacity(affected.len());
+        while let Some(n) = ready.pop_front() {
+            order.push(self.registry.resolve(n).ok_or("missing identity")?.to_owned());
+            for child in &self.reverse[n.index()] {
+                if let Some(d) = degree.get_mut(child) {
+                    *d -= 1;
+                    if *d == 0 { ready.push_back(*child); }
+                }
+            }
+        }
+        if order.len() != affected.len() { return Err("cycle"); }
+        Ok(order)
+    }
+
     pub fn connect(&mut self, prerequisite: &str, dependent: &str) -> Result<(), &'static str> {
         let a = self.registry.lookup(prerequisite).ok_or("unknown prerequisite")?;
         let b = self.registry.lookup(dependent).ok_or("unknown dependent")?;
@@ -51,6 +94,46 @@ impl NumericGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn matches_string_graph() {
+        use super::super::graph::DependencyGraph;
+        for seed in 1u64..=32 {
+            let mut state = seed;
+            let mut old = DependencyGraph::new(32,496);
+            let mut new = NumericGraph::new(32,496,4096);
+            let mut edges = Vec::new();
+            for a in 0..32 {
+                for b in a+1..32 {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    if state >> 60 < 3 {
+                        let (a,b) = (a.to_string(),b.to_string());
+                        old.connect(&a,&b).unwrap();
+                        new.register(&a).unwrap();
+                        new.register(&b).unwrap();
+                        new.connect(&a,&b).unwrap();
+                        edges.push((a,b));
+                    }
+                }
+            }
+            for root in 0..32 {
+                let root = root.to_string();
+                let expected = old.affected(&root);
+                assert_eq!(new.affected(&root), expected);
+                let order = new.impact_order(&root).unwrap();
+                assert_eq!(order.len(), expected.len());
+                assert_eq!(order.iter().cloned().collect::<HashSet<_>>(), expected);
+                let positions: HashMap<_,_> = order.iter().enumerate().map(|(i,n)| (n,i)).collect();
+                for (a,b) in &edges {
+                    if let (Some(x),Some(y)) = (positions.get(a),positions.get(b)) { assert!(x < y); }
+                }
+            }
+        }
+        let mut g = NumericGraph::new(1,0,10);
+        g.register("isolated").unwrap();
+        assert_eq!(g.impact_order("isolated").unwrap(), vec!["isolated".to_owned()]);
+        assert!(g.affected("missing").is_empty());
+    }
+
     #[test]
     fn numeric_edges_and_cycles() {
         let mut g = NumericGraph::new(4, 3, 4);
