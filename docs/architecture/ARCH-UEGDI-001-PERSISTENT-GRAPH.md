@@ -144,3 +144,18 @@ User run: 20 independent processes, each 1 passed, 0 failed, 101 filtered; initi
 100000,layered,order,399990,13291520,29863936,32886784,33533952,19042304,2399968,100000
 ```
 CSR-only mode within-process snapshot minus graph RSS: 516096,446464,1503232,2723840 bytes respectively. One sample per scenario; negative deltas in other modes demonstrate RSS variability. Result checkpoint excludes already-freed internal workspace, not peak; released checkpoint lacks native identity registry and is not a production replacement. No hard memory cap or concurrent generation measurement established. G.3 complete as checkpoint experiment; G.4 amortization next. Sysinfo 0.33.1 existing dependency, https://docs.rs/sysinfo/0.33.1/sysinfo/ (reference not independently retrieved).
+
+### OPT-05.G.4 — ANALYSIS-UEGDI-038: amortization
+Using measured G.1 export and G.1/G.2 P50 times in ns, Q=ceil(B/(M-D)) if M>D, otherwise no finite break-even. Equality is break-even, not strict gain. One export, unchanged graph generation, identical repeated workload; no publication, identity snapshot, contention, mutation or memory cost. This is a model, not an end-to-end benchmark. G.1 and G.2 were separate runs.
+|Nodes|Shape|Dense BFS wide|Dense BFS middle|Dense Kahn wide|Dense Kahn middle|
+|---|---|---|---|---|---|
+|1000|chain|1|2|1|2|
+|1000|tree|1|none|1|none|
+|1000|layered|1|2|1|2|
+|10000|chain|1|2|1|1|
+|10000|tree|1|none|1|none|
+|10000|layered|1|3|1|1|
+|100000|chain|2|3|1|1|
+|100000|tree|2|none|1|none|
+|100000|layered|1|2|1|2|
+For mixed workloads use sum(q_i*(M_i-C_i)) >= B + additional measured overhead; negative savings must count. Leaf-only Dense Kahn never amortizes in measured cases. Sparse BFS and mutable remain candidates; do not infer a reachability threshold from only wide/middle/leaf samples. RSS checkpoints inform feasibility but do not establish peak or concurrent-generation limits. Production policy must require validated generation-bound identity/metadata, budget admission and safe fallback. No new runtime function or policy implemented. G.4 analytical deliverable complete; G complete within experimental scope. H selection next, OPT-06 resource accounting still required before production publication.
