@@ -32,6 +32,30 @@ impl NumericGraph {
         Self { registry: IdentityRegistry::new(nodes, bytes), reverse: Vec::new(), edges: 0, edge_limit: edges, payload_budget: usize::MAX, registration_order_valid: true, ranks: None, rebuild_interval: 0, slow_insertions: 0 }
     }
 
+    /// Construct a private graph and publish it only after global DAG validation.
+    pub fn from_batch<'a>(
+        nodes: usize, edges: usize, bytes: usize, payload_budget: usize,
+        names: impl IntoIterator<Item = &'a str>,
+        relations: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self, &'static str> {
+        let mut graph = Self::with_payload_budget(nodes, edges, bytes, payload_budget);
+        for name in names { graph.register(name)?; }
+        for (prerequisite, dependent) in relations {
+            let a = graph.registry.lookup(prerequisite).ok_or("unknown prerequisite")?;
+            let b = graph.registry.lookup(dependent).ok_or("unknown dependent")?;
+            if a == b { return Err("cycle"); }
+            if graph.reverse[a.index()].contains(&b) { continue; }
+            if graph.edges >= graph.edge_limit { return Err("edge capacity"); }
+            graph.check_payload(std::mem::size_of::<NodeId>())?;
+            graph.reverse[a.index()].try_reserve(1).map_err(|_| "allocation")?;
+            graph.reverse[a.index()].insert(b);
+            graph.edges += 1;
+            if a.index() >= b.index() { graph.registration_order_valid = false; }
+        }
+        graph.rebuild_topological_order()?;
+        Ok(graph)
+    }
+
     pub fn with_payload_budget(nodes: usize, edges: usize, bytes: usize, payload_budget: usize) -> Self {
         let mut graph = Self::new(nodes, edges, bytes);
         graph.payload_budget = payload_budget;
@@ -365,6 +389,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn batch_construction_validates_before_publication() {
+        let names = ["c","b","a","isolated"];
+        let relations = [("a","b"),("b","c"),("a","b")];
+        let mut g = NumericGraph::from_batch(4,2,100,100,names,relations).unwrap();
+        assert_eq!(g.edges,2);
+        assert_eq!(g.impact_order("a").unwrap(),vec!["a","b","c"]);
+        assert_eq!(g.affected("isolated").len(),1);
+        assert!(g.ranks.is_some());
+        assert_eq!(g.connect("c","a"),Err("cycle"));
+        assert_eq!(NumericGraph::from_batch(4,3,100,100,names,
+            [("a","b"),("b","c"),("c","a")]).err(),Some("cycle"));
+        assert_eq!(NumericGraph::from_batch(4,3,100,100,names,
+            [("a","missing")]).err(),Some("unknown dependent"));
+        assert_eq!(NumericGraph::from_batch(4,1,100,100,names,relations).err(),Some("edge capacity"));
+        assert_eq!(NumericGraph::from_batch(4,3,100,11,names,relations).err(),Some("payload budget"));
     }
 
     #[test]
