@@ -444,6 +444,65 @@ mod tests {
         }
     }
 
+    fn validation_fixture() -> NumericGraph {
+        NumericGraph::from_batch(4, 4, 100, 100,
+            ["a","b","c"], [("a","b"),("b","c")]).unwrap()
+    }
+
+    #[test]
+    fn rejects_corrupt_graph_accounting() {
+        let mut g = validation_fixture();
+        g.reverse.pop();
+        assert_eq!(g.validate(), Err("adjacency cardinality"));
+        let mut g = validation_fixture();
+        g.edges += 1;
+        assert_eq!(g.validate(), Err("edge accounting"));
+        let mut g = validation_fixture();
+        g.edge_limit = 1;
+        assert_eq!(g.validate(), Err("edge capacity"));
+        let mut g = validation_fixture();
+        g.payload_budget = 1;
+        assert_eq!(g.validate(), Err("payload budget"));
+    }
+
+    #[test]
+    fn rejects_corrupt_graph_endpoints_and_cycles() {
+        let mut g = validation_fixture();
+        let mut other = IdentityRegistry::new(4, 100);
+        for name in ["a","b","c"] { other.intern(name).unwrap(); }
+        let missing = other.intern("d").unwrap();
+        g.reverse[0].insert(missing);
+        g.edges += 1;
+        assert_eq!(g.validate(), Err("missing node"));
+        let mut g = validation_fixture();
+        g.reverse[0].insert(g.registry.lookup("a").unwrap());
+        g.edges += 1;
+        assert_eq!(g.validate(), Err("cycle"));
+        let mut g = validation_fixture();
+        g.reverse[2].insert(g.registry.lookup("a").unwrap());
+        g.edges += 1;
+        assert_eq!(g.validate(), Err("registration order"));
+        g.registration_order_valid = false;
+        assert_eq!(g.validate(), Err("rank order"));
+        g.ranks = None;
+        assert_eq!(g.validate(), Err("cycle"));
+    }
+
+    #[test]
+    fn rejects_corrupt_rank_certificates() {
+        let mut g = validation_fixture();
+        g.ranks = Some(vec![0,1]);
+        assert_eq!(g.validate(), Err("rank cardinality"));
+        g.ranks = Some(vec![0,1,3]);
+        assert_eq!(g.validate(), Err("rank range"));
+        g.ranks = Some(vec![0,1,1]);
+        assert_eq!(g.validate(), Err("duplicate rank"));
+        g.ranks = Some(vec![2,1,0]);
+        assert_eq!(g.validate(), Err("rank order"));
+        g.ranks = Some(vec![0,1,2]);
+        assert_eq!(g.validate(), Ok(()));
+    }
+
     #[test]
     fn validates_all_graph_order_modes() {
         let mut g = NumericGraph::new(4, 4, 100);
