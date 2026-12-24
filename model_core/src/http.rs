@@ -86,7 +86,6 @@ pub fn find_subsequence(hay: &[u8], needle: &[u8]) -> Option<usize> {
 pub struct MultipartPart {
     pub name: String,
     pub filename: Option<String>,
-    pub content_type: Option<String>,
     pub data: Vec<u8>,
 }
 
@@ -121,11 +120,8 @@ pub fn parse_multipart(headers: &str, body: &[u8]) -> Result<Vec<MultipartPart>,
             .unwrap_or("");
         let name = extract_param(disposition, "name").unwrap_or_default();
         let filename = extract_param(disposition, "filename");
-        let content_type = part_headers.lines()
-            .find(|l| l.to_lowercase().starts_with("content-type:"))
-            .map(|l| l.split(':').nth(1).unwrap_or("").trim().to_string());
         parts.push(MultipartPart {
-            name, filename, content_type,
+            name, filename,
             data: body[data_start..data_end].to_vec(),
         });
         pos = data_start + end_rel + delim_bytes.len();
