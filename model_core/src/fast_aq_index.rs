@@ -84,6 +84,16 @@ where F: Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn old_snapshot_survives_atomic_publication() {
+        let slot = ArcSwapOption::from(Some(Arc::new(10u64)));
+        let reader = slot.load_full().unwrap();
+        let writer = std::thread::spawn(move || {
+            slot.store(Some(Arc::new(20u64)));
+            assert_eq!(*slot.load_full().unwrap(), 20);
+        });
+        writer.join().unwrap();
+        assert_eq!(*reader, 10);
+    }
     #[test] fn normalization() {
         assert_eq!(normalize(vec![3.,4.]), Some(vec![0.6,0.8]));
         assert!(normalize(vec![0.,0.]).is_none());
