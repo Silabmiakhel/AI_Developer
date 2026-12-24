@@ -457,6 +457,17 @@
           </form></details>
           {% else %}<p>Staff login required to add drafts.</p>{% endif %}
           {% if request.user.is_staff %}
+          <details><summary>Settings</summary>
+          {% if fast_aq_settings_ready %}
+          <form method="post" action="/?page=fast-aq">
+            {% csrf_token %}<input type="hidden" name="action" value="settings">
+            <label>Fast A&amp;Q contribution (%) <input class="field-input" type="number" name="ratio" min="0" max="99" step="1" value="{{ fast_aq_ratio }}" required></label>
+            <p>Current Knowledge Base contribution: {{ fast_aq_kb_ratio }}%</p>
+            <p class="settings-note">0 disables Fast A&amp;Q reuse. Knowledge Base contribution is 100 minus the saved ratio. At least 1% is reserved for fresh evidence.</p>
+            <button class="btn-primary" type="submit">Save Settings</button>
+          </form>
+          {% else %}<p role="alert">Settings unavailable.</p>{% endif %}
+          </details>
           <h2>Saved Questions &amp; Answers</h2>
           {% if fast_aq_list_ready %}
           <div class="kb-table-wrap">
