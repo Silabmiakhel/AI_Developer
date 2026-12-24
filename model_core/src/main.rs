@@ -8,6 +8,7 @@ mod embedding;
 mod faiss;
 mod fast_aq_semantic;
 mod fast_aq_index;
+mod resource_metrics;
 mod fast_aq_snapshot;
 mod fast_aq_exact;
 mod output_validation;
@@ -100,6 +101,7 @@ pub struct AppState {
 }
 
 fn main() {
+    resource_metrics::start();
     let settings_path = project_root().join("model_core").join("settings.json");
     let settings = load_settings(&settings_path);
     let bind = format!("{}:{}", settings.core_host, settings.core_port);
@@ -186,7 +188,7 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
             let (exact_entries, exact_hits, exact_misses) = fast_aq_exact::stats();
             let (snapshot_hits, snapshot_errors) = fast_aq_index::snapshot_stats();
             let (worker_started, worker_runs, worker_errors) = fast_aq_index::worker_stats();
-            ("200 OK".into(), ct, format!("{{\"ok\":true,\"resident_vectors\":{},\"index_type\":\"IndexFlatL2\",\"refresh_seconds\":30,\"exact_entries\":{},\"exact_hits\":{},\"exact_misses\":{},\"generation\":{},\"active_generation\":{},\"rebuilding\":{},\"snapshot_hits\":{},\"snapshot_errors\":{},\"worker_started\":{},\"worker_runs\":{},\"worker_errors\":{}}}", fast_aq_index::count(), exact_entries, exact_hits, exact_misses, fast_aq_index::generation(), fast_aq_index::active_generation().map(|v| v.to_string()).unwrap_or_else(|| "null".into()), fast_aq_index::rebuilding(), snapshot_hits, snapshot_errors, worker_started, worker_runs, worker_errors))
+            ("200 OK".into(), ct, format!("{{\"ok\":true,\"resident_vectors\":{},\"index_type\":\"IndexFlatL2\",\"refresh_seconds\":30,\"exact_entries\":{},\"exact_hits\":{},\"exact_misses\":{},\"generation\":{},\"active_generation\":{},\"rebuilding\":{},\"snapshot_hits\":{},\"snapshot_errors\":{},\"worker_started\":{},\"worker_runs\":{},\"worker_errors\":{},\"resources\":{}}}", fast_aq_index::count(), exact_entries, exact_hits, exact_misses, fast_aq_index::generation(), fast_aq_index::active_generation().map(|v| v.to_string()).unwrap_or_else(|| "null".into()), fast_aq_index::rebuilding(), snapshot_hits, snapshot_errors, worker_started, worker_runs, worker_errors, resource_metrics::json())
         }
         ("GET", "/fast-aq/settings") => {
             match fast_aq_ratio(&db) {
