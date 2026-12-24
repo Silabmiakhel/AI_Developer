@@ -185,7 +185,18 @@ impl<R: RegistryContract> SharedGraph<R> {
     }
 
     pub fn register(&mut self, name: &R::Key) -> Result<(), &'static str> {
-        if self.registry.lookup(name).is_some() { return Ok(()); }
+        self.register_with(name, |_| Ok(())).map(|_| ())
+    }
+
+    /// FN-UEGDI-049: share the initial lookup with metadata admission.
+    /// The callback runs before any logical graph mutation.
+    pub(super) fn register_with(
+        &mut self, name: &R::Key,
+        prepare: impl FnOnce(Option<NodeId>) -> Result<(), &'static str>,
+    ) -> Result<bool, &'static str> {
+        let existing = self.registry.lookup(name);
+        prepare(existing)?;
+        if existing.is_some() { return Ok(false); }
         self.check_payload(R::key_bytes(name)?)?;
         if let Some(ranks) = &mut self.ranks {
             ranks.try_reserve(1).map_err(|_| "allocation")?;
@@ -195,7 +206,7 @@ impl<R: RegistryContract> SharedGraph<R> {
         debug_assert_eq!(id.index(), self.reverse.len());
         self.reverse.push(HashSet::new());
         if let Some(ranks) = &mut self.ranks { ranks.push(id.index()); }
-        Ok(())
+        Ok(true)
     }
 
     fn reachable(&self, start: NodeId, target: NodeId) -> bool {
