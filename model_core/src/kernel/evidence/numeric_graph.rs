@@ -1,4 +1,5 @@
 use super::interning::{IdentityRegistry, NodeId};
+use super::registry_contract::RegistryContract;
 use std::collections::{HashSet, HashMap, VecDeque};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -15,8 +16,10 @@ pub struct MemoryReport {
 }
 
 /// Prototype: register nodes explicitly before connecting them.
-pub struct NumericGraph {
-    registry: IdentityRegistry,
+pub type NumericGraph = SharedGraph<IdentityRegistry>;
+
+pub(super) struct SharedGraph<R: RegistryContract> {
+    registry: R,
     reverse: Vec<HashSet<NodeId>>,
     edges: usize,
     edge_limit: usize,
@@ -27,11 +30,14 @@ pub struct NumericGraph {
     slow_insertions: usize,
 }
 
-impl NumericGraph {
+impl<R: RegistryContract> SharedGraph<R> {
     pub fn new(nodes: usize, edges: usize, bytes: usize) -> Self {
-        Self { registry: IdentityRegistry::new(nodes, bytes), reverse: Vec::new(), edges: 0, edge_limit: edges, payload_budget: usize::MAX, registration_order_valid: true, ranks: None, rebuild_interval: 0, slow_insertions: 0 }
+        Self { registry: R::new(nodes, bytes), reverse: Vec::new(), edges: 0, edge_limit: edges, payload_budget: usize::MAX, registration_order_valid: true, ranks: None, rebuild_interval: 0, slow_insertions: 0 }
     }
 
+}
+
+impl SharedGraph<IdentityRegistry> {
     /// Construct a private graph and publish it only after global DAG validation.
     pub fn from_batch<N: AsRef<str>, A: AsRef<str>, B: AsRef<str>>(
         nodes: usize, edges: usize, bytes: usize, payload_budget: usize,
@@ -53,6 +59,9 @@ impl NumericGraph {
         Ok(graph)
     }
 
+}
+
+impl<R: RegistryContract> SharedGraph<R> {
     pub fn with_payload_budget(nodes: usize, edges: usize, bytes: usize, payload_budget: usize) -> Self {
         let mut graph = Self::new(nodes, edges, bytes);
         graph.payload_budget = payload_budget;
@@ -140,9 +149,9 @@ impl NumericGraph {
         })
     }
 
-    pub fn register(&mut self, name: &str) -> Result<(), &'static str> {
+    pub fn register(&mut self, name: &R::Key) -> Result<(), &'static str> {
         if self.registry.lookup(name).is_some() { return Ok(()); }
-        self.check_payload(name.len())?;
+        self.check_payload(R::key_bytes(name)?)?;
         if let Some(ranks) = &mut self.ranks {
             ranks.try_reserve(1).map_err(|_| "allocation")?;
         }
@@ -177,14 +186,14 @@ impl NumericGraph {
         seen
     }
 
-    pub fn affected(&self, root: &str) -> HashSet<String> {
+    pub fn affected(&self, root: &R::Key) -> HashSet<R::OwnedKey> {
         self.registry.lookup(root).map(|id| {
             self.affected_ids(id).into_iter()
-                .map(|n| self.registry.resolve(n).expect("registered node").to_owned()).collect()
+                .map(|n| self.registry.resolve_owned(n).expect("registered node")).collect()
         }).unwrap_or_default()
     }
 
-    pub fn impact_order(&self, root: &str) -> Result<Vec<String>, &'static str> {
+    pub fn impact_order(&self, root: &R::Key) -> Result<Vec<R::OwnedKey>, &'static str> {
         let Some(root) = self.registry.lookup(root) else { return Ok(Vec::new()); };
         let affected = self.affected_ids(root);
         let mut degree: HashMap<NodeId, usize> = affected.iter().map(|&n| (n, 0)).collect();
@@ -197,7 +206,7 @@ impl NumericGraph {
             .filter_map(|(&n,&d)| (d == 0).then_some(n)).collect();
         let mut order = Vec::with_capacity(affected.len());
         while let Some(n) = ready.pop_front() {
-            order.push(self.registry.resolve(n).ok_or("missing identity")?.to_owned());
+            order.push(self.registry.resolve_owned(n).ok_or("missing identity")?);
             for child in &self.reverse[n.index()] {
                 if let Some(d) = degree.get_mut(child) {
                     *d -= 1;
@@ -261,7 +270,7 @@ impl NumericGraph {
         Ok(())
     }
 
-    pub fn connect(&mut self, prerequisite: &str, dependent: &str) -> Result<(), &'static str> {
+    pub fn connect(&mut self, prerequisite: &R::Key, dependent: &R::Key) -> Result<(), &'static str> {
         let a = self.registry.lookup(prerequisite).ok_or("unknown prerequisite")?;
         let b = self.registry.lookup(dependent).ok_or("unknown dependent")?;
         if self.reverse[a.index()].contains(&b) { return Ok(()); }
