@@ -320,3 +320,50 @@ mod paired_incremental_benchmark {
         }
     }
 }
+
+// BENCH-UEGDI-031: one graph per fresh test process; resident memory snapshots.
+#[cfg(test)]
+mod resident_memory_benchmark {
+    use super::*;
+    use super::super::numeric_graph::{SharedGraph, NumericGraph};
+    use sysinfo::{System,get_current_pid};
+
+    fn resident_bytes() -> u64 {
+        let system = System::new_all();
+        system.process(get_current_pid().unwrap()).unwrap().memory()
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_registry_resident_memory() {
+        let mode = std::env::var("MADAR_BENCH_REGISTRY").expect("set MADAR_BENCH_REGISTRY");
+        let n: usize = std::env::var("MADAR_BENCH_NODES").expect("set MADAR_BENCH_NODES").parse().unwrap();
+        assert!([10000,100000,1000000].contains(&n));
+        assert!(mode=="string" || mode=="native");
+        let before = resident_bytes();
+        let after;
+        let bytes;
+        if mode=="string" {
+            let g = NumericGraph::from_batch(n,n-1,n*20,n*24,
+                (0..n).map(|i| (u64::MAX-i as u64).to_string()),
+                (1..n).map(|i| ((u64::MAX-((i-1)/2) as u64).to_string(),(u64::MAX-i as u64).to_string()))).unwrap();
+            g.validate().unwrap();
+            let report = g.memory_report().unwrap();
+            assert_eq!((report.nodes,report.edges),(n,n-1));
+            bytes=report.identity_bytes;
+            after=resident_bytes();
+            std::hint::black_box(&g);
+        } else {
+            let key = |i:usize| NonZeroU64::new(u64::MAX-i as u64).unwrap();
+            let g = SharedGraph::<NativeRegistry>::build_batch(n,n-1,n*20,n*24,
+                (0..n).map(key),(1..n).map(|i| (key((i-1)/2),key(i))),|k| k,|k| k,|k| k).unwrap();
+            g.validate().unwrap();
+            let report = g.memory_report().unwrap();
+            assert_eq!((report.nodes,report.edges),(n,n-1));
+            bytes=report.identity_bytes;
+            after=resident_bytes();
+            std::hint::black_box(&g);
+        }
+        println!("MEMORY,{},{},{},{},{},{}",n,mode,before,after,after as i128-before as i128,bytes);
+    }
+}
