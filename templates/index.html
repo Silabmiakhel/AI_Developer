@@ -442,7 +442,20 @@
       <section class="panel-shell" aria-label="Fast A&Q">
         <header class="panel-header"><div><h1 class="chat-title">Fast A&amp;Q</h1><p class="chat-subtitle">Approved question and answer registry</p></div></header>
         <div class="panel-body">
-          <p class="settings-note">Initial setup. Draft creation, evidence validation and approval are not yet enabled. No cached answers are served.</p>
+          {% if fast_aq_saved %}<p role="status">Draft saved.</p>{% endif %}
+          {% if fast_aq_error %}<p role="alert">Draft could not be saved.</p>{% endif %}
+          {% if request.user.is_staff %}
+          <details><summary>Add</summary>
+          <form method="post" action="/?page=fast-aq">
+            {% csrf_token %}
+            <label>Question<textarea class="field-input" name="question" required></textarea></label>
+            <label>Answer<textarea class="field-input" name="answer" required></textarea></label>
+            <label>Language<select name="language" class="field-input"><option value="fa-AF">Dari</option><option value="fa">Persian</option><option value="ps">Pashto</option><option value="ar">Arabic</option><option value="en">English</option><option value="und">Unspecified</option></select></label>
+            <label>Source IDs (space separated)<input class="field-input" name="source_ids"></label>
+            <button class="btn-primary" type="submit">Save Draft</button>
+          </form></details>
+          {% else %}<p>Staff login required to add drafts.</p>{% endif %}
+          <p class="settings-note">Approval and cached answer serving are not yet enabled.</p>
           <a href="/?page=fast-knowledge">Open Fast Knowledge</a>
         </div>
       </section>
@@ -478,7 +491,7 @@
         <div class="panel-body">
           <div class="kb-table-wrap">
             <table class="kb-table">
-              <thead><tr><th>Question</th><th>Answer</th><th>Sources</th><th>Validity</th><th>Created</th></tr></thead>
+              <thead><tr><th>Question</th><th>Answer</th><th>Sources</th><th>Validity</th><th>Created</th><th>Action</th></tr></thead>
               <tbody>
                 {% for a in kb_answers %}
                 <tr>
@@ -487,9 +500,10 @@
                   <td class="kb-mono">{{ a.source_resource_ids|length }}</td>
                   <td><span class="kb-status kb-status-{{ a.status }}">{{ a.get_status_display }}</span></td>
                   <td>{{ a.created_at|date:"Y-m-d H:i" }}</td>
+                  <td>{% if request.user.is_staff %}<form method="post" action="/?page=fast-aq">{% csrf_token %}<input type="hidden" name="log_id" value="{{ a.pk }}"><button type="submit">Add to Fast A&amp;Q</button></form>{% endif %}</td>
                 </tr>
                 {% empty %}
-                <tr><td colspan="5" class="kb-empty">No answers recorded yet.</td></tr>
+                <tr><td colspan="6" class="kb-empty">No answers recorded yet.</td></tr>
                 {% endfor %}
               </tbody>
             </table>
