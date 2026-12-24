@@ -8,7 +8,7 @@ pub struct Permit<'a>(&'a Admission);
 impl Admission {
     pub const fn new(limit:usize)->Self { Self{limit,active:AtomicUsize::new(0),rejected:AtomicU64::new(0)} }
     pub fn try_enter(&self)->Option<Permit<'_>> {
-        if self.active.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n| if n<self.limit {Some(n+1)} else {None}).is_ok() {Some(Permit(self))}
+        if self.active.try_update(Ordering::AcqRel,Ordering::Acquire,|n| if n<self.limit {Some(n+1)} else {None}).is_ok() {Some(Permit(self))}
         else {self.rejected.fetch_add(1,Ordering::Relaxed);None}
     }
     pub fn status_json(&self)->String {
