@@ -131,16 +131,7 @@ fn main() {
         let mut st = state.lock().unwrap();
         let _ = ensure_llama_running(&mut st);
     }
-    let embedder: Arc<dyn Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> + Send + Sync> = {
-        let st = Arc::clone(&state);
-        Arc::new(move |texts: &[String], model_path: &str| {
-            let addr = {
-                let mut s = st.lock().unwrap();
-                ensure_embed_running(&mut s, model_path)?
-            };
-            call_llama_embeddings(&addr, model_path, texts)
-        })
-    };
+    let embedder = make_embedder(&state);
     kb.start_workers(Arc::clone(&embedder));
     if std::env::var("MADAR_FAST_AQ_SEMANTIC").ok().as_deref() == Some("1") {
         if let (Ok(model), Ok(version)) = (std::env::var("MADAR_FAST_AQ_EMBEDDING_MODEL"), std::env::var("MADAR_FAST_AQ_EMBEDDING_VERSION")) {
@@ -283,12 +274,14 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
             ("200 OK".into(), ct, state.lock().unwrap().settings.to_json())
         }
         ("POST", "/settings") => {
+            let _generation_lease = match kernel::residency::generation() { Ok(g) => g, Err(e) => return err_json("503 Service Unavailable", &e) };
+            let _embedding_lease = match kernel::residency::embedding() { Ok(g) => g, Err(e) => return err_json("503 Service Unavailable", &e) };
             let mut st = state.lock().unwrap();
             let new = Settings::from_json_or_defaults(&body_str);
             if let Err(e) = save_settings(&st.settings_path, &new) { return err_json("500 Internal Server Error", &e.to_string()); }
             let changed = st.settings.llama_port != new.llama_port || st.settings.llama_host != new.llama_host
                 || st.settings.model_path != new.model_path || st.settings.ctx_size != new.ctx_size
-                || st.settings.threads != new.threads;
+                || st.settings.threads != new.threads || st.settings.llama_server_exe != new.llama_server_exe;
             st.settings = new.clone();
             if changed {
                 stop_llama(&mut st); stop_embed(&mut st);
@@ -405,7 +398,8 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
 fn make_embedder(state: &Arc<Mutex<AppState>>) -> Arc<dyn Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> + Send + Sync> {
     let st = Arc::clone(state);
     Arc::new(move |texts: &[String], model_path: &str| {
-        let addr = { let mut s = st.lock().unwrap(); ensure_embed_running(&mut s, model_path)? };
+        let _lease = kernel::residency::embedding()?;
+        let addr = { let mut s = st.lock().map_err(|_| "AppState lock poisoned".to_string())?; ensure_embed_running(&mut s, model_path)? };
         call_llama_embeddings(&addr, model_path, texts)
     })
 }
@@ -426,6 +420,7 @@ fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>
         Some(p) => p,
         None => return err_json("503 Service Unavailable", "Chat capacity reached; retry later"),
     };
+    let _generation_lease = match kernel::residency::generation() { Ok(g) => g, Err(e) => return err_json("503 Service Unavailable", &e) };
     let structural_signal = kernel::observe_task(&message);
     let fast_candidate = if route == kernel::Route::ReviewedCandidate {
         fast_aq_exact::lookup(&db, &message).unwrap_or(None).or_else(|| semantic_fast_aq(&message, &db, state))
@@ -552,6 +547,7 @@ fn route_embed(body: &str, state: &Arc<Mutex<AppState>>) -> (String, String, Str
         return err_json("400 Bad Request",
             "A dedicated embedding GGUF model path is required in Knowledge Base Settings (Embedding model path).");
     }
+    let _embedding_lease = match kernel::residency::embedding() { Ok(g) => g, Err(e) => return err_json("503 Service Unavailable", &e) };
     let addr = {
         let mut st = state.lock().unwrap();
         match ensure_embed_running(&mut st, model_path) {
@@ -686,9 +682,9 @@ fn route_view_book(id: &str, kb: &Arc<Pipeline>, db: &Arc<Mysql>) -> (String, St
 
 fn route_reindex(id: &str, state: &Arc<Mutex<AppState>>) -> (String, String, String) {
     let ct = json_ct();
-    let st = state.lock().unwrap();
+    let kb = { Arc::clone(&state.lock().unwrap().kb) };
     let embedder = make_embedder(state);
-    match st.kb.reindex_book(id, true, embedder.as_ref()) {
+    match kb.reindex_book(id, true, embedder.as_ref()) {
         Ok(msg) => ("200 OK".into(), ct, format!("{{\"ok\":true,\"status\":\"indexed\",\"message\":{}}}", json_string(&msg))),
         Err(e) => err_json("500 Internal Server Error", &e),
     }
@@ -752,8 +748,9 @@ fn ensure_llama_running(st: &mut AppState) -> Result<(), String> {
 fn ensure_embed_running(st: &mut AppState, model_path: &str) -> Result<String, String> {
     let embed_port = st.settings.llama_port.saturating_add(1);
     let addr = format!("{}:{}", st.settings.llama_host, embed_port);
-    if llama_health_at(&addr) && st.embed_model_path == model_path { return Ok(addr); }
+    if st.embed_model_path == model_path && st.embed_child.as_mut().map(|c| matches!(c.try_wait(), Ok(None))).unwrap_or(false) && llama_health_at(&addr) { kernel::residency::reused(); return Ok(addr); }
     stop_embed(st);
+    if llama_health_at(&addr) { return Err("Embedding endpoint already occupied by an unmanaged server".into()); }
     if !Path::new(&st.settings.llama_server_exe).exists() {
         return Err(format!("llama-server.exe not found: {}", st.settings.llama_server_exe));
     }
@@ -766,6 +763,7 @@ fn ensure_embed_running(st: &mut AppState, model_path: &str) -> Result<String, S
     if st.settings.threads > 0 { cmd.arg("-t").arg(st.settings.threads.to_string()); }
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     st.embed_child = Some(cmd.spawn().map_err(|e| format!("Failed to start embedding llama-server: {}", e))?);
+    kernel::residency::started();
     st.embed_model_path = model_path.to_string();
     for _ in 0..40 {
         if llama_health_at(&addr) { return Ok(addr); }
