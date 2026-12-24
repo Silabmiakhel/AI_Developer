@@ -71,6 +71,59 @@ impl NumericGraph {
         Ok(())
     }
 
+    /// Read-only consistency validation. Cached ranks, when present, must
+    /// be a permutation and certify every edge; otherwise use Kahn traversal.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let n = self.registry.validate()?;
+        if n != self.reverse.len() { return Err("adjacency cardinality"); }
+        if self.edges > self.edge_limit { return Err("edge capacity"); }
+        self.check_payload(0)?;
+        let mut workspace = Vec::new();
+        workspace.try_reserve_exact(n).map_err(|_| "allocation")?;
+        workspace.resize(n, 0usize);
+        if let Some(ranks) = &self.ranks {
+            if ranks.len() != n { return Err("rank cardinality"); }
+            for &rank in ranks {
+                let slot = workspace.get_mut(rank).ok_or("rank range")?;
+                if *slot != 0 { return Err("duplicate rank"); }
+                *slot = 1;
+            }
+        }
+        workspace.fill(0);
+        let mut count = 0usize;
+        for (a, children) in self.reverse.iter().enumerate() {
+            for child in children {
+                let b = child.index();
+                let degree = workspace.get_mut(b).ok_or("missing node")?;
+                if a == b { return Err("cycle"); }
+                if self.registration_order_valid && a >= b { return Err("registration order"); }
+                if let Some(ranks) = &self.ranks {
+                    if ranks[a] >= ranks[b] { return Err("rank order"); }
+                }
+                *degree = degree.checked_add(1).ok_or("degree overflow")?;
+                count = count.checked_add(1).ok_or("edge overflow")?;
+            }
+        }
+        if count != self.edges { return Err("edge accounting"); }
+        if self.registration_order_valid || self.ranks.is_some() { return Ok(()); }
+        let mut ready = VecDeque::new();
+        ready.try_reserve(n).map_err(|_| "allocation")?;
+        for (i, &d) in workspace.iter().enumerate() {
+            if d == 0 { ready.push_back(i); }
+        }
+        let mut visited = 0usize;
+        while let Some(a) = ready.pop_front() {
+            visited += 1;
+            for child in &self.reverse[a] {
+                let d = &mut workspace[child.index()];
+                *d -= 1;
+                if *d == 0 { ready.push_back(child.index()); }
+            }
+        }
+        if visited != n { return Err("cycle"); }
+        Ok(())
+    }
+
     pub fn memory_report(&self) -> Result<MemoryReport, &'static str> {
         let (identity_bytes, registry_vector_capacity, registry_map_capacity) =
             self.registry.memory_counts();
@@ -389,6 +442,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn validates_all_graph_order_modes() {
+        let mut g = NumericGraph::new(4, 4, 100);
+        assert_eq!(g.validate(), Ok(()));
+        for name in ["a","b","c","d"] { g.register(name).unwrap(); }
+        g.connect("a","b").unwrap();
+        assert_eq!(g.validate(), Ok(()));
+        g.connect("c","a").unwrap();
+        assert_eq!(g.validate(), Ok(()));
+        g.rebuild_topological_order().unwrap();
+        assert_eq!(g.validate(), Ok(()));
+        let batch = NumericGraph::from_batch(4,4,100,100,
+            ["d","c","b","a"], [("a","b"),("b","c")]).unwrap();
+        assert_eq!(batch.validate(), Ok(()));
     }
 
     #[test]
