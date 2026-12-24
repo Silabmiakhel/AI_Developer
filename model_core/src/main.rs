@@ -422,12 +422,13 @@ fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>
     let ratio = fast_aq_ratio(&db).unwrap_or(0);
     let route = kernel::select(kernel::RequestPolicy { grounded, external_evidence: req.get("sources").is_some() || req.get("context").is_some(), candidate_enabled: ratio > 0 });
     if route == kernel::Route::Reject { return err_json("400 Bad Request", "Only internally grounded requests are permitted"); }
-    kernel::observe_task(&message);
+    let structural_signal = kernel::observe_task(&message);
     let fast_candidate = if route == kernel::Route::ReviewedCandidate {
         fast_aq_exact::lookup(&db, &message).unwrap_or(None).or_else(|| semantic_fast_aq(&message, &db, state))
     } else { None };
 
     // Rust owns retrieval as well: if Django did not supply `sources`, search MySQL+FAISS here.
+    let retrieval_start = std::time::Instant::now();
     let (sources, core_sources) = if req.get("sources").is_some() {
         let src = req.get_array("sources").map(|v| v.as_slice()).unwrap_or(&[]);
         (src.to_vec(), src.to_vec())
@@ -468,6 +469,7 @@ fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>
     let source_count = core_sources.iter()
         .filter(|s| s.get_str("text").map(|t| !t.trim().is_empty()).unwrap_or(false))
         .count();
+    kernel::observe_evidence(source_count, context.len(), structural_signal, retrieval_start.elapsed().as_micros().min(u64::MAX as u128) as u64);
     if grounded && context.is_empty() {
         return ("200 OK".into(), ct, format!(
             "{{\"ok\":true,\"reply\":{},\"refusal\":true,\"grounded\":true,\"sources\":[],\"public_sources\":[]}}",
