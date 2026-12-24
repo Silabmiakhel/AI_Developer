@@ -3,6 +3,10 @@ use std::{collections::HashMap, sync::Arc};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodeId(u32);
 
+impl NodeId {
+    pub(super) fn index(self) -> usize { self.0 as usize }
+}
+
 pub struct IdentityRegistry {
     by_name: HashMap<Arc<str>, NodeId>,
     names: Vec<Arc<str>>,
