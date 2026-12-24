@@ -252,13 +252,14 @@ impl Drop for FaissStore {
     }
 }
 
+#[cfg(test)]
 #[path = "faiss/validation.rs"]
 mod validation;
-pub use self::validation::{deterministic_vectors, reference_exact_l2};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::validation::{deterministic_vectors, reference_exact_l2};
 
     fn approx_eq(a: f32, b: f32) -> bool {
         (a - b).abs() <= 1e-3 * (1.0 + a.abs().max(b.abs()))
