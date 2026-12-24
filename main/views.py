@@ -358,32 +358,18 @@ def api_kb_resource_update(request, resource_id):
 
 @require_POST
 def api_kb_rebuild_index(request):
-    result = kb.rebuild_index()
-    return JsonResponse({'ok': True, **result})
+    return _rust_kb_proxy('/kb/rebuild-index', 'POST', {})
 
 
 @require_POST
 def api_kb_reprocess(request, resource_id):
-    resource = Resource.objects.filter(pk=resource_id).first()
-    if not resource:
-        return JsonResponse({'ok': False, 'error': 'Resource not found.'}, status=404)
-    kb.schedule_processing([resource.pk])
-    return JsonResponse({'ok': True, 'resource': resource.to_dict()})
+    return _rust_kb_proxy(f'/kb/books/{resource_id}/reindex', 'POST', {})
 
 
 @require_POST
 def api_kb_delete(request, resource_id):
-    resource = Resource.objects.filter(pk=resource_id).first()
-    if not resource:
-        return JsonResponse({'ok': False, 'error': 'Resource not found.'}, status=404)
-    invalidated = kb.invalidate_dependents(resource.pk, 'resource deleted')
-    kb.delete_resource_files(resource)
-    KnowledgeLog.objects.filter(resource_id=str(resource.pk)).delete()
-    kb._fts_clear(resource.pk)
-    resource.delete()
-    rebuilt = kb.rebuild_index()
-    kb.log_event('delete', resource_id, f'Deleted resource and invalidated dependent items.')
-    return JsonResponse({'ok': True, 'index_version': rebuilt['index_version'], 'invalidated': invalidated})
+    # Legacy rows are not deleted here. Rust owns the canonical book.
+    return _rust_kb_proxy(f'/kb/books/{resource_id}/delete', 'POST', {})
 
 
 @require_GET
@@ -436,26 +422,31 @@ def api_kb_packs(request):
 
 @require_POST
 def api_kb_search(request):
-    """Fast Knowledge endpoint: lexical/semantic/hybrid search over indexed KB."""
     try:
         payload = json.loads(request.body.decode('utf-8'))
-    except Exception:
+    except (ValueError, UnicodeError):
         return JsonResponse({'ok': False, 'error': 'Invalid JSON body'}, status=400)
-    kb_settings = KnowledgeBaseSettings.get_current()
-    query = (payload.get('query') or '').strip()
+    if not isinstance(payload, dict):
+        return JsonResponse({'ok': False, 'error': 'Expected JSON object'}, status=400)
+    return _rust_kb_proxy('/kb/search', 'POST', payload)
+
+
+def _rust_kb_proxy(path, method='GET', payload=None):
     try:
-        results = kb.search_knowledge(query, kb_settings)
+        req = urllib.request.Request(
+            CORE_URL + path,
+            data=None if payload is None else json.dumps(payload).encode('utf-8'),
+            headers={'Content-Type': 'application/json'},
+            method=method,
+        )
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+        return JsonResponse(data)
+    except urllib.error.HTTPError as e:
+        try:
+            data = json.loads(e.read().decode('utf-8'))
+        except (ValueError, UnicodeError):
+            data = {'ok': False, 'error': str(e)}
+        return JsonResponse(data, status=e.code)
     except Exception as e:
-        return JsonResponse({'ok': False, 'error': str(e)}, status=503)
-    return JsonResponse({
-        'ok': True,
-        'query': query,
-        'results': results,
-        'settings': {
-            'search_method': kb_settings.search_method,
-            'top_k': kb_settings.top_k,
-            'min_score': kb_settings.min_score,
-            'rerank_enabled': kb_settings.rerank_enabled,
-            'embedding_model': kb_settings.embedding_model,
-        },
-    })
+        return JsonResponse({'ok': False, 'error': f'Rust core unavailable: {e}'}, status=503)
