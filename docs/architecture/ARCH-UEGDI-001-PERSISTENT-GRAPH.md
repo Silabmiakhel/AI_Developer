@@ -118,3 +118,29 @@ Revision 33cbf88, user release run 1 passed, 0 failed, 100 filtered, 8.73s, exit
 |100000|tree|29711600/31248000;2759100/3026500|2200/2500;54000/58100|2400/7100;48900/77900|
 |100000|layered|71078100/96815000;4339800/4875400|27371900/37841000;2328400/3768500|1000/1800;32000/376600|
 Dense wins all 15 multi-node scenarios at P50 and loses all 12 single-node scenarios. 100K layered wide P50 16.38x, P95 19.86x; 100K chain leaf P50 regression 315.4x. Cause not isolated; full-size degree initialization and allocation are candidates. Leaf fast path, sparse Kahn, reusable/stamped workspace remain proposals, not implemented. One run, prebuilt snapshot, no publication/build cost or whole-core speed claim. G.2 complete; G.3 RSS next.
+
+### OPT-05.G.3 — BENCH-UEGDI-037
+User run: 20 independent processes, each 1 passed, 0 failed, 101 filtered; initial PSReadLine rendering exceptions unrelated to Rust; final run complete. Compile 15.50s. Raw CSV bytes: nodes,shape,mode,edges,before,graph,snapshot,result,released,logical CSR payload,result length.
+```csv
+10000,tree,mutable,9999,13324288,16863232,16863232,16863232,16863232,120004,0
+10000,tree,csr,9999,13238272,16543744,17059840,17059840,15777792,120004,0
+10000,tree,sparse,9999,13369344,17412096,16928768,17170432,16445440,120004,10000
+10000,tree,dense,9999,13275136,17338368,17166336,17154048,16117760,120004,10000
+10000,tree,order,9999,13258752,17084416,17068032,17235968,16121856,120004,10000
+10000,layered,mutable,39990,13291520,17174528,17174528,17174528,17174528,239968,0
+10000,layered,csr,39990,13258752,17010688,17457152,17457152,16056320,239968,0
+10000,layered,sparse,39990,13275136,17006592,17448960,17543168,15970304,239968,10000
+10000,layered,dense,39990,13242368,16818176,17629184,17362944,15917056,239968,10000
+10000,layered,order,39990,13328384,16752640,17260544,17510400,16220160,239968,10000
+100000,tree,mutable,99999,13283328,25452544,25452544,25452544,25452544,1200004,0
+100000,tree,csr,99999,13312000,25407488,26910720,26910720,17395712,1200004,0
+100000,tree,sparse,99999,13258752,25604096,27172864,29478912,17657856,1200004,100000
+100000,tree,dense,99999,13238272,25522176,26963968,27611136,17494016,1200004,100000
+100000,tree,order,99999,13250560,26341376,27238400,27791360,17461248,1200004,100000
+100000,layered,mutable,399990,13242368,29904896,29904896,29904896,29904896,2399968,0
+100000,layered,csr,399990,13279232,30224384,32948224,32948224,18755584,2399968,0
+100000,layered,sparse,399990,13373440,30400512,32481280,33910784,18653184,2399968,100000
+100000,layered,dense,399990,13275136,30318592,32714752,33288192,19046400,2399968,100000
+100000,layered,order,399990,13291520,29863936,32886784,33533952,19042304,2399968,100000
+```
+CSR-only mode within-process snapshot minus graph RSS: 516096,446464,1503232,2723840 bytes respectively. One sample per scenario; negative deltas in other modes demonstrate RSS variability. Result checkpoint excludes already-freed internal workspace, not peak; released checkpoint lacks native identity registry and is not a production replacement. No hard memory cap or concurrent generation measurement established. G.3 complete as checkpoint experiment; G.4 amortization next. Sysinfo 0.33.1 existing dependency, https://docs.rs/sysinfo/0.33.1/sysinfo/ (reference not independently retrieved).
