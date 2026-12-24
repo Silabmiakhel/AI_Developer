@@ -139,7 +139,6 @@ impl FaissStore {
     pub fn dim(&self) -> usize { self.dim }
     pub fn kind(&self) -> IndexKind { self.kind }
     pub fn len(&self) -> Idx { unsafe { faiss_Index_ntotal(self.ptr) } }
-    pub fn is_empty(&self) -> bool { self.len() == 0 }
 
     /// Add `vectors` (f32, row-major, `n*dim`) with matching external ids.
     pub fn add(&mut self, vectors: &[f32], ids: &[String]) -> Result<(), String> {
@@ -251,11 +250,6 @@ impl Drop for FaissStore {
             unsafe { faiss_Index_free(self.ptr); }
         }
     }
-}
-
-/// Default directory for persisted FAISS indexes.
-pub fn indexes_dir(project_root: &Path) -> PathBuf {
-    project_root.join("resources").join("indexes")
 }
 
 /// Independent pure-Rust brute-force squared-L2 reference (no FAISS).
