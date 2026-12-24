@@ -250,6 +250,30 @@ impl Mysql {
         self.pool.get_conn().map_err(|e| e.to_string())
     }
 
+    /// Only approved entries with an exact question and currently indexed evidence.
+    /// Ambiguous matches are deliberately ignored.
+    pub fn fast_aq_candidate(&self, question: &str) -> Result<Option<(String, String, String)>, String> {
+        let rows: Vec<(String, String, String, String)> = self.conn()?.exec(
+            "SELECT id, question, answer, CAST(evidence_json AS CHAR) FROM fast_aq_entries WHERE status='approved' AND approved_at IS NOT NULL AND approved_by IS NOT NULL AND BINARY question = BINARY ? LIMIT 2",
+            (question,),
+        ).map_err(|e| e.to_string())?;
+        if rows.len() != 1 { return Ok(None); }
+        let (id, _, answer, evidence) = rows.into_iter().next().unwrap();
+        let Some(parsed) = crate::json::Json::parse(&evidence) else { return Ok(None); };
+        let Some(ids) = parsed.as_array() else { return Ok(None); };
+        if ids.is_empty() { return Ok(None); }
+        let mut conn = self.conn()?;
+        for value in ids {
+            let Some(book_id) = value.as_str() else { return Ok(None); };
+            let valid: Option<u64> = conn.exec_first(
+                "SELECT COUNT(*) FROM knowledge_books b JOIN fast_aq_entries a ON a.id=? WHERE b.id=? AND b.status='indexed' AND b.indexed_at IS NOT NULL AND b.updated_at < a.approved_at AND b.indexed_at < a.approved_at",
+                (&id, book_id),
+            ).map_err(|e| e.to_string())?;
+            if valid != Some(1) { return Ok(None); }
+        }
+        Ok(Some((id, answer, evidence)))
+    }
+
     pub fn list_fast_aq(&self) -> Result<Vec<(String, String, String, String, String, String)>, String> {
         self.conn()?.query("SELECT id, question, answer, language, status, CAST(created_at AS CHAR) FROM fast_aq_entries ORDER BY created_at DESC, id DESC LIMIT 200")
             .map_err(|e| e.to_string())
