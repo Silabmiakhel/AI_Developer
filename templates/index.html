@@ -440,9 +440,17 @@
 
       {% elif active_page == 'fast-aq' %}
       <section class="panel-shell" aria-label="Fast A&Q">
+        <header class="panel-header"><div><h1 class="chat-title">Fast A&amp;Q</h1><p class="chat-subtitle">Approved question and answer registry</p></div></header>
+        <div class="panel-body">
+          <p class="settings-note">Initial setup. Draft creation, evidence validation and approval are not yet enabled. No cached answers are served.</p>
+          <a href="/?page=fast-knowledge">Open Fast Knowledge</a>
+        </div>
+      </section>
+      {% elif active_page == 'fast-knowledge' %}
+      <section class="panel-shell" aria-label="Fast Knowledge">
         <header class="panel-header">
           <div>
-            <h1 class="chat-title">Fast A&amp;Q</h1>
+            <h1 class="chat-title">Fast Knowledge</h1>
             <p class="chat-subtitle">Direct passage retrieval (Fast Knowledge) using current Knowledge Base settings</p>
           </div>
           <span class="chat-pill" id="modelStatusPill">Checking model...</span>
