@@ -56,6 +56,13 @@ def index(request):
     if page == 'fast-aq' and request.method == 'POST':
         if not request.user.is_staff:
             return JsonResponse({'ok': False, 'error': 'Staff access required'}, status=403)
+        if request.POST.get('action') == 'approve':
+            response = _rust_kb_proxy('/fast-aq/approve', 'POST', {
+                'id': request.POST.get('entry_id', ''),
+                'reviewer': request.user.get_username(),
+                'token': os.environ.get('MADAR_FAST_AQ_ADMIN_TOKEN', ''),
+            })
+            return _fast_aq_page(request, error=response.status_code != 200)
         log_id = request.POST.get('log_id')
         if log_id:
             try:
