@@ -1,6 +1,8 @@
 pub mod numeric_graph;
 pub mod interning;
-pub mod graph;
+// Reference implementation for regression tests; standalone benchmarks import it directly.
+#[cfg(test)]
+mod graph;
 use blake2::{Blake2b512,Digest};
 pub fn identity(book:&str,chunk:&str,body:&str)->String {
     let mut h=Blake2b512::new();
