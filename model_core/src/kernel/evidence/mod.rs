@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod csr_benchmark;
+#[cfg(test)]
 mod csr_validation;
 #[cfg(test)]
 mod csr_dense_workspace;
