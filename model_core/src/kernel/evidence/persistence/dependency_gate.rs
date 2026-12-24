@@ -1,0 +1,92 @@
+//! FN-UEGDI-035: typed dependency admission over the shared DAG engine.
+use std::collections::HashMap;
+use super::{compatibility, edge::GraphEdge, id_adapter::GraphIdentity,
+    node_id::PersistentNodeId, node_kind::NodeKind};
+use super::super::numeric_graph::NumericGraph;
+
+pub struct DependencyGate {
+    graph: NumericGraph,
+    kinds: HashMap<PersistentNodeId, NodeKind>,
+}
+
+impl DependencyGate {
+    pub fn new(nodes: usize, edges: usize, identity_bytes: usize, payload_bytes: usize) -> Self {
+        Self {
+            graph: NumericGraph::with_payload_budget(nodes, edges, identity_bytes, payload_bytes),
+            kinds: HashMap::new(),
+        }
+    }
+
+    pub fn register(&mut self, id: PersistentNodeId, kind: NodeKind) -> Result<(), &'static str> {
+        if let Some(existing) = self.kinds.get(&id) {
+            return if *existing == kind { Ok(()) } else { Err("node kind conflict") };
+        }
+        self.kinds.try_reserve(1).map_err(|_| "allocation")?;
+        self.graph.register(GraphIdentity::new(id).as_str())?;
+        self.kinds.insert(id, kind);
+        Ok(())
+    }
+
+    /// Returns true for admitted computational dependencies (including duplicates).
+    /// False means a compatible semantic edge was excluded, not persisted.
+    pub fn admit(&mut self, edge: GraphEdge) -> Result<bool, &'static str> {
+        let source = *self.kinds.get(&edge.source()).ok_or("unknown source")?;
+        let target = *self.kinds.get(&edge.target()).ok_or("unknown target")?;
+        if !compatibility::allows(source, target, edge.kind()) {
+            return Err("incompatible endpoints");
+        }
+        if !edge.kind().is_computational() { return Ok(false); }
+        self.graph.connect(GraphIdentity::new(edge.source()).as_str(),
+            GraphIdentity::new(edge.target()).as_str())?;
+        Ok(true)
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        self.graph.validate()?;
+        if self.graph.memory_report()?.nodes != self.kinds.len() {
+            return Err("node kind cardinality");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::relation_kind::RelationKind;
+    fn id(n: u64) -> PersistentNodeId { PersistentNodeId::new(n).unwrap() }
+    fn edge(a: u64, b: u64, kind: RelationKind) -> GraphEdge {
+        GraphEdge::new(id(a), id(b), kind).unwrap()
+    }
+
+    #[test]
+    fn cycle_rejection_and_semantic_isolation() {
+        let mut gate = DependencyGate::new(3, 2, 60, 100);
+        for n in 1..=3 { gate.register(id(n), NodeKind::Skill).unwrap(); }
+        assert_eq!(gate.admit(edge(1,2,RelationKind::Requires)), Ok(true));
+        assert_eq!(gate.admit(edge(2,3,RelationKind::RelatedTo)), Ok(false));
+        assert_eq!(gate.admit(edge(2,3,RelationKind::Requires)), Ok(true));
+        assert!(gate.admit(edge(3,1,RelationKind::Requires)).is_err());
+        assert_eq!(gate.graph.memory_report().unwrap().edges, 2);
+        gate.validate().unwrap();
+        // Spare capacity ensures rejection is specifically due to a cycle.
+        let mut gate = DependencyGate::new(3, 3, 60, 100);
+        for n in 1..=3 { gate.register(id(n), NodeKind::Skill).unwrap(); }
+        gate.admit(edge(1,2,RelationKind::Requires)).unwrap();
+        gate.admit(edge(2,3,RelationKind::Requires)).unwrap();
+        assert_eq!(gate.admit(edge(3,1,RelationKind::Requires)), Err("cycle"));
+        gate.validate().unwrap();
+    }
+
+    #[test]
+    fn rejects_missing_and_conflicting_types() {
+        let mut gate = DependencyGate::new(2, 2, 60, 100);
+        gate.register(id(1), NodeKind::Book).unwrap();
+        assert_eq!(gate.register(id(1), NodeKind::Skill), Err("node kind conflict"));
+        assert_eq!(gate.admit(edge(1,2,RelationKind::DerivedFrom)), Err("unknown target"));
+        gate.register(id(2), NodeKind::Chunk).unwrap();
+        assert_eq!(gate.admit(edge(2,1,RelationKind::DerivedFrom)), Err("incompatible endpoints"));
+        assert_eq!(gate.admit(edge(1,2,RelationKind::DerivedFrom)), Ok(true));
+        gate.validate().unwrap();
+    }
+}
