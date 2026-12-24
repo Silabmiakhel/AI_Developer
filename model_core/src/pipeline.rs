@@ -12,7 +12,7 @@ use crate::json::json_string;
 use crate::mysql::{simple_uuid, Book, ChunkInsert, Mysql};
 use blake2::{Blake2b512, Digest};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
