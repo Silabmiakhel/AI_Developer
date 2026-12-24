@@ -62,9 +62,13 @@ fn main() {
                 if i>0 {o.push(elapsed);}
             }
             a.sort_unstable();o.sort_unstable();
+            // Validate outside timed samples and after the final RSS measurement.
+            let payload=$payload;
+            let after=rss();
+            $g.validate().expect("benchmark graph failed structural validation");
             println!("registration={},recovery_interval={}",registration,interval);
             println!("engine,shape,nodes,edges,build_us,impact_p50_us,impact_p95_us,order_p50_us,order_p95_us,payload_bytes,rss_before,rss_built,rss_after");
-            println!("{},{},{},{},{},{},{},{},{},{},{},{},{}",engine,shape,n,edges.len(),build,a[10],a[19],o[10],o[19],$payload,before,resident,rss());
+            println!("{},{},{},{},{},{},{},{},{},{},{},{},{}",engine,shape,n,edges.len(),build,a[10],a[19],o[10],o[19],payload,before,resident,after);
         }}
     }
     match engine.as_str() {
