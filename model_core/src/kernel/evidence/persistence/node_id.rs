@@ -13,6 +13,9 @@ impl PersistentNodeId {
         }
     }
 
+    /// FN-UEGDI-042: borrow the validated native identity without conversion.
+    pub(super) const fn as_nonzero(&self) -> &NonZeroU64 { &self.0 }
+
     pub const fn get(self) -> u64 {
         self.0.get()
     }
