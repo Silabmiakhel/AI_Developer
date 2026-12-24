@@ -469,6 +469,14 @@
           <p>Resident vectors: {{ fast_aq_index.resident_vectors|default_if_none:"Unavailable" }}</p>
           <p>Refresh interval: {{ fast_aq_index.refresh_seconds }} seconds</p>
           <p>Publication: ArcSwap</p>
+          <h3>Resource Monitoring — Rust Core Process</h3>
+          {% if fast_aq_index.resources.available %}
+          <p>Resident RAM: {{ fast_aq_index.resources.rss_bytes|filesizeformat }}</p>
+          <p>CPU usage (100% per logical core): {{ fast_aq_index.resources.cpu_percent|floatformat:2 }}%</p>
+          <p>Peak sampled RAM: {{ fast_aq_index.resources.peak_sampled_rss|filesizeformat }}</p>
+          <p>Samples: {{ fast_aq_index.resources.samples }}</p>
+          {% else %}<p>Waiting for resource samples.</p>{% endif %}
+          <p>Sampling interval: 1 second. Refresh this page to view the latest sample. Excludes separate model and database processes.</p>
           <h3>Background Worker</h3>
           <p>Started: {{ fast_aq_index.worker_started|yesno:"Yes,No,Unknown" }}</p>
           <p>Refresh attempts: {{ fast_aq_index.worker_runs }}</p>
