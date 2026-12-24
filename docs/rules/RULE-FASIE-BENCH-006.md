@@ -1,0 +1,3 @@
+# RULE-FASIE-BENCH-006 — Persistent benchmark history
+
+Status: implementation registered; compile and integration tests pending. Canonical MySQL benchmark_runs table stores one unique run ID, kind, status, reviewer, start/end timestamps, elapsed milliseconds and bounded textual output. Insert before spawning worker; finish only a running record. No automatic deletion. Latest 20 records displayed in staff Settings; all retained. Failed final DB write produces a warning in in-memory report; interrupted runs can remain running. No automatic recovery, retry queue, pagination, export or version/environment metadata yet. No cross-process job lock. Source: https://dev.mysql.com/doc/refman/8.4/en/innodb-transaction-model.html .
