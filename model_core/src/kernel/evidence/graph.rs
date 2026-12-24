@@ -12,11 +12,13 @@ pub struct DependencyGraph {
 
 impl DependencyGraph {
     pub fn new(node_limit: usize, edge_limit: usize) -> Self {
-        Self::with_identity_budget(node_limit, edge_limit, usize::MAX)
+        Self { reverse: HashMap::new(), limit: node_limit, edges: 0, edge_limit, identity_bytes: 0, identity_budget: usize::MAX }
     }
 
     pub fn with_identity_budget(node_limit: usize, edge_limit: usize, identity_budget: usize) -> Self {
-        Self { reverse: HashMap::new(), limit: node_limit, edges: 0, edge_limit, identity_bytes: 0, identity_budget }
+        let mut graph = Self::new(node_limit, edge_limit);
+        graph.identity_budget = identity_budget;
+        graph
     }
 
     pub fn identity_bytes(&self) -> usize {
