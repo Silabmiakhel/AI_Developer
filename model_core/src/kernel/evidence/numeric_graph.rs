@@ -238,6 +238,11 @@ impl<R: RegistryContract> SharedGraph<R> {
         false
     }
 
+    #[cfg(test)]
+    pub(super) fn benchmark_affected_ids(&self, root: NodeId) -> HashSet<NodeId> {
+        self.affected_ids(root)
+    }
+
     fn affected_ids(&self, root: NodeId) -> HashSet<NodeId> {
         let mut seen = HashSet::from([root]);
         let mut queue = VecDeque::from([root]);
