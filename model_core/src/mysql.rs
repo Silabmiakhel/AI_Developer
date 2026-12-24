@@ -296,6 +296,21 @@ impl Mysql {
         ).map_err(|e| e.to_string())?;
         if rows.len() != 1 { return Ok(None); }
         let (id, _, answer, evidence) = rows.into_iter().next().unwrap();
+        self.validate_fast_aq_evidence(id, answer, evidence)
+    }
+
+    pub fn fast_aq_candidate_by_id(&self, question: &str, id: &str) -> Result<Option<(String,String,String)>,String> {
+        let row: Option<(String,String,String)> = self.conn()?.exec_first(
+            "SELECT a.id, a.answer, CAST(a.evidence_json AS CHAR) FROM fast_aq_entries a WHERE a.id=? AND a.status='approved' AND a.approved_at IS NOT NULL AND a.approved_by IS NOT NULL AND BINARY a.question=BINARY ? AND NOT EXISTS (SELECT 1 FROM fast_aq_entries b WHERE b.id<>a.id AND b.status='approved' AND b.approved_at IS NOT NULL AND b.approved_by IS NOT NULL AND BINARY b.question=BINARY a.question)",
+            (id,question),
+        ).map_err(|e| e.to_string())?;
+        match row {
+            Some((id,answer,evidence)) => self.validate_fast_aq_evidence(id,answer,evidence),
+            None => Ok(None),
+        }
+    }
+
+    fn validate_fast_aq_evidence(&self, id: String, answer: String, evidence: String) -> Result<Option<(String,String,String)>,String> {
         let Some(parsed) = crate::json::Json::parse(&evidence) else { return Ok(None); };
         let Some(ids) = parsed.as_array() else { return Ok(None); };
         if ids.is_empty() { return Ok(None); }
