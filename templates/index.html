@@ -464,23 +464,44 @@
           <p>Cached entries: {{ fast_aq_index.exact_entries }}</p>
           <p>Validated cache hits: {{ fast_aq_index.exact_hits }}</p>
           <p>Cache misses: {{ fast_aq_index.exact_misses }}</p>
+          <h2>Benchmark Management Center</h2>
+          {% if benchmark_ready %}
+          <form method="post" action="/?page=fast-aq&amp;tab=settings">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="benchmark">
+            <label>Benchmark <select name="kind" class="field-input">
+              <option value="faiss">FAISS and resource usage</option>
+              <option value="moka">Moka cache</option>
+              <option value="snapshot">Snapshot restore</option>
+              <option value="multilingual">Multilingual retrieval</option>
+              <option value="concurrency">Isolated concurrency</option>
+            </select></label>
+            <button type="submit" class="btn-primary" {% if benchmark_status.running %}disabled{% endif %}>Run Benchmark</button>
+          </form>
+          <p>One job at a time; 600-second timeout. Build release binaries first. Live chat stress is CLI-only.</p>
+          <a href="/?page=fast-aq&amp;tab=settings">Refresh Results</a>
+          {% for report in benchmark_status.reports %}
+          <details open><summary>{{ report.kind }} — {{ report.status }} — {{ report.elapsed_ms }} ms</summary>
+          <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{ report.output }}</pre></details>
+          {% empty %}<p>No benchmark has been run since core startup.</p>{% endfor %}
+          {% else %}<p>Benchmark manager unavailable or admin token not configured.</p>{% endif %}
           <h3>Cache Benchmark</h3>
-          <p>Isolated Moka benchmark — CLI only; no production cache mutation.</p>
+          <p>Isolated Moka benchmark — no production cache mutation.</p>
           <p>Capacities: 100 / 1,000 / 10,000; threads: 1 / 2 / 4; 2 seconds per workload.</p>
           <p>Metrics: P50, P95, P99, P99.9, operations/sec, hit rate, process RSS and CPU.</p>
           <code>cargo run --release --bin bench_moka</code>
-          <p>Results are emitted as CSV. No benchmark results have been imported into this panel.</p>
+          <p>Results are emitted as CSV. Latest output appears in Benchmark Management Center.</p>
           <h2>Semantic Index Engine</h2><h3>Concurrency Benchmark</h3>
           <p>Isolated atomic swap test: four readers, 4,000 iterations, 100 publications.</p>
           <p>Optional live test: local core only, 1 / 2 / 4 concurrent clients, two requests per client, 180-second read timeout. Use a test instance; normal chat may write logs.</p>
           <code>cargo run --release --bin bench_concurrency</code>
-          <p>Live test: append <code>-- --live</code>. CSV results: latency percentiles, throughput, errors and refusals. No results imported.</p>
+          <p>Live test: append <code>-- --live</code>. CSV results: latency percentiles, throughput, errors and refusals. Latest output appears in Benchmark Management Center.</p>
           <h3>Multilingual Semantic Benchmark</h3>
           <p>Languages: fa, fa-AF, ar, ps, en. 20 directed cross-language pairs; six positive intents and one unknown intent per pair.</p>
           <p>Metrics: Recall@1, correct and wrong accepted candidates, unknown false accepts, mean search latency.</p>
           <p>Squared L2 threshold: 0.20; minimum margin: 0.10. Uses configured Fast A&amp;Q embedding model via local Rust core.</p>
           <code>cargo run --release --bin bench_multilingual</code>
-          <p>CLI smoke test only; human-reviewed dataset, equivalence verifier and imported results pending.</p>
+          <p>Smoke test only; human-reviewed dataset and equivalence verifier pending.</p>
           <p>Index: {{ fast_aq_index.index_type|default:"Unavailable" }}</p>
           <p>Resident vectors: {{ fast_aq_index.resident_vectors|default_if_none:"Unavailable" }}</p>
           <p>Refresh interval: {{ fast_aq_index.refresh_seconds }} seconds</p>
@@ -501,7 +522,7 @@
           <p>100 / 1,000 / 10,000 vectors; 384 dimensions; five trials; 100 verification queries per trial.</p>
           <p>Measures index build, durable-file save, verified restore, disk bytes and corruption rejection. OS cache is not cleared.</p>
           <code>cargo run --release --bin bench_snapshot -- D:\</code>
-          <p>Choose an existing writable directory on the intended SSD. CLI only; results are not imported yet.</p>
+          <p>Choose an existing writable directory on the intended SSD. Web execution uses the configured snapshot directory.</p>
           <p>Storage directory: resources/indexes/fast_aq (environment override supported)</p>
           <p>Snapshot restores: {{ fast_aq_index.snapshot_hits }}</p>
           <p>Snapshot save errors: {{ fast_aq_index.snapshot_errors }}</p>
