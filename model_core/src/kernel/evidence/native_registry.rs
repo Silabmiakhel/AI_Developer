@@ -198,3 +198,63 @@ mod differential_tests {
         }
     }
 }
+
+// BENCH-UEGDI-029: paired registry comparison, identical ordered inputs.
+#[cfg(test)]
+mod paired_benchmark {
+    use super::*;
+    use super::super::numeric_graph::{SharedGraph, NumericGraph};
+    use std::time::Instant;
+
+    #[test]
+    #[ignore]
+    fn benchmark_paired_registries() {
+        println!("nodes,shape,key_width,registry,p50_us,p95_us,identity_bytes");
+        for n in [1000usize,10000,100000] {
+            for shape in ["chain","tree","layered"] {
+                let mut edges = Vec::new();
+                for i in 1..n {
+                    match shape {
+                        "chain" => edges.push((i-1,i)),
+                        "tree" => edges.push(((i-1)/2,i)),
+                        _ => for d in 1..=4 { if i>=d { edges.push((i-d,i)); } },
+                    }
+                }
+                for wide in [false,true] {
+                    let keys: Vec<_> = (0..n).map(|i| NonZeroU64::new(if wide {u64::MAX-i as u64} else {i as u64+1}).unwrap()).collect();
+                    let names: Vec<_> = keys.iter().map(ToString::to_string).collect();
+                    let mut samples = [Vec::new(),Vec::new()];
+                    let mut bytes = [0usize;2];
+                    for round in 0..24 {
+                        for offset in 0..2 {
+                            let mode = (round+offset)%2;
+                            let start = Instant::now();
+                            let report = if mode==0 {
+                                let g = NumericGraph::from_batch(n,edges.len(),n*20,n*20+edges.len()*4,
+                                    names.iter(),edges.iter().map(|&(a,b)| (&names[a],&names[b]))).unwrap();
+                                g.validate().unwrap();
+                                let elapsed = start.elapsed().as_micros();
+                                if round>=3 { samples[mode].push(elapsed); }
+                                g.memory_report().unwrap()
+                            } else {
+                                let g = SharedGraph::<NativeRegistry>::build_batch(n,edges.len(),n*20,n*20+edges.len()*4,
+                                    keys.iter().copied(),edges.iter().map(|&(a,b)| (keys[a],keys[b])),|k| k,|k| k,|k| k).unwrap();
+                                g.validate().unwrap();
+                                let elapsed = start.elapsed().as_micros();
+                                if round>=3 { samples[mode].push(elapsed); }
+                                g.memory_report().unwrap()
+                            };
+                            assert_eq!((report.nodes,report.edges),(n,edges.len()));
+                            bytes[mode]=report.identity_bytes;
+                        }
+                    }
+                    for mode in 0..2 {
+                        samples[mode].sort_unstable();
+                        println!("{},{},{},{},{},{},{}",n,shape,if wide {"full"} else {"short"},
+                            ["string","native"][mode],samples[mode][10],samples[mode][19],bytes[mode]);
+                    }
+                }
+            }
+        }
+    }
+}
