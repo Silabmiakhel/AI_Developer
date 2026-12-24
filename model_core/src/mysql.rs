@@ -55,6 +55,13 @@ pub fn db_config_from_env() -> Result<String, String> {
 }
 
 pub const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS benchmark_runs (
+ id CHAR(36) PRIMARY KEY, kind VARCHAR(32) NOT NULL, status VARCHAR(32) NOT NULL,
+ requested_by VARCHAR(255) NOT NULL, started_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+ finished_at TIMESTAMP(6) NULL, elapsed_ms BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ output MEDIUMTEXT NOT NULL, INDEX idx_benchmark_started (started_at,id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS fast_aq_entries (
     id CHAR(36) NOT NULL PRIMARY KEY,
     question TEXT NOT NULL,
@@ -752,5 +759,17 @@ mod fast_aq_duplicate_tests {
         assert_eq!(fast_aq_key("  a  b ", "c\nd"), fast_aq_key("a b", "c d"));
         assert_ne!(fast_aq_key("a b", "c"), fast_aq_key("a b", "d"));
         assert_ne!(fast_aq_key("ab", "c"), fast_aq_key("a", "bc"));
+    }
+}
+
+impl Mysql {
+    pub fn benchmark_begin(&self,id:&str,kind:&str,reviewer:&str)->Result<(),String>{
+        self.conn()?.exec_drop("INSERT INTO benchmark_runs(id,kind,status,requested_by,output) VALUES (?,?,'running',?,'')",(id,kind,reviewer)).map_err(|e|e.to_string())
+    }
+    pub fn benchmark_finish(&self,id:&str,status:&str,elapsed:u64,output:&str)->Result<(),String>{
+        self.conn()?.exec_drop("UPDATE benchmark_runs SET status=?,elapsed_ms=?,output=?,finished_at=CURRENT_TIMESTAMP(6) WHERE id=? AND status='running'",(status,elapsed,output,id)).map_err(|e|e.to_string())
+    }
+    pub fn benchmark_history(&self)->Result<Vec<(String,String,String,String,String,Option<String>,u64,String)>,String>{
+        self.conn()?.query("SELECT id,kind,status,requested_by,CAST(started_at AS CHAR),CAST(finished_at AS CHAR),elapsed_ms,output FROM benchmark_runs ORDER BY started_at DESC,id DESC LIMIT 20").map_err(|e|e.to_string())
     }
 }
