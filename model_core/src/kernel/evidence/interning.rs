@@ -1,0 +1,59 @@
+use std::{collections::HashMap, sync::Arc};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NodeId(u32);
+
+pub struct IdentityRegistry {
+    by_name: HashMap<Arc<str>, NodeId>,
+    names: Vec<Arc<str>>,
+    limit: usize,
+    budget: usize,
+    bytes: usize,
+}
+
+impl IdentityRegistry {
+    pub fn new(limit: usize, budget: usize) -> Self {
+        Self { by_name: HashMap::new(), names: Vec::new(), limit, budget, bytes: 0 }
+    }
+    pub fn lookup(&self, name: &str) -> Option<NodeId> {
+        self.by_name.get(name).copied()
+    }
+    pub fn resolve(&self, id: NodeId) -> Option<&str> {
+        self.names.get(id.0 as usize).map(|s| s.as_ref())
+    }
+    pub fn intern(&mut self, name: &str) -> Result<NodeId, &'static str> {
+        if name.is_empty() || name.len() > 128 { return Err("invalid identity"); }
+        if let Some(id) = self.lookup(name) { return Ok(id); }
+        if self.names.len() >= self.limit { return Err("node capacity"); }
+        let id = NodeId(u32::try_from(self.names.len()).map_err(|_| "id capacity")?);
+        let bytes = self.bytes.checked_add(name.len()).ok_or("byte overflow")?;
+        if bytes > self.budget { return Err("identity budget"); }
+        self.names.try_reserve(1).map_err(|_| "allocation")?;
+        self.by_name.try_reserve(1).map_err(|_| "allocation")?;
+        let name: Arc<str> = Arc::from(name);
+        self.names.push(name.clone());
+        self.by_name.insert(name, id);
+        self.bytes = bytes;
+        Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stable_roundtrip_and_limits() {
+        let mut r = IdentityRegistry::new(2, 3);
+        let a = r.intern("a").unwrap();
+        assert_eq!(r.intern("a"), Ok(a));
+        assert_eq!(r.intern("abc"), Err("identity budget"));
+        assert_eq!(r.lookup("abc"), None);
+        let b = r.intern("bb").unwrap();
+        assert_ne!(a,b);
+        assert_eq!(r.resolve(a), Some("a"));
+        assert_eq!(r.resolve(b), Some("bb"));
+        assert_eq!(r.intern("c"), Err("node capacity"));
+        assert_eq!(r.resolve(NodeId(99)), None);
+        assert_eq!(r.intern(""), Err("invalid identity"));
+    }
+}
