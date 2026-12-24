@@ -1,6 +1,9 @@
 #[path = "../faiss.rs"]
 mod faiss;
-use faiss::{FaissStore, deterministic_vectors, reference_exact_l2};
+use faiss::FaissStore;
+#[path = "../faiss/validation.rs"]
+mod validation;
+use validation::{deterministic_vectors, reference_exact_l2};
 use std::time::{Instant, Duration};
 use sysinfo::{System, Pid, ProcessesToUpdate};
 
