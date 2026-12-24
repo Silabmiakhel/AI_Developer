@@ -422,6 +422,7 @@ fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>
     let ratio = fast_aq_ratio(&db).unwrap_or(0);
     let route = kernel::select(kernel::RequestPolicy { grounded, external_evidence: req.get("sources").is_some() || req.get("context").is_some(), candidate_enabled: ratio > 0 });
     if route == kernel::Route::Reject { return err_json("400 Bad Request", "Only internally grounded requests are permitted"); }
+    kernel::observe_task(&message);
     let fast_candidate = if route == kernel::Route::ReviewedCandidate {
         fast_aq_exact::lookup(&db, &message).unwrap_or(None).or_else(|| semantic_fast_aq(&message, &db, state))
     } else { None };
