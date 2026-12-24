@@ -1,3 +1,4 @@
+pub mod graph;
 use blake2::{Blake2b512,Digest};
 pub fn identity(book:&str,chunk:&str,body:&str)->String {
     let mut h=Blake2b512::new();
