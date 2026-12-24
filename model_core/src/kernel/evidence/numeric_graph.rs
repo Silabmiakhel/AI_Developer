@@ -44,11 +44,27 @@ impl SharedGraph<IdentityRegistry> {
         names: impl IntoIterator<Item = N>,
         relations: impl IntoIterator<Item = (A, B)>,
     ) -> Result<Self, &'static str> {
+        Self::build_batch(nodes, edges, bytes, payload_budget, names, relations,
+            |n| n.as_ref(), |a| a.as_ref(), |b| b.as_ref())
+    }
+
+}
+
+impl<R: RegistryContract> SharedGraph<R> {
+    // FN-UEGDI-041: shared batch construction with borrowed key projections.
+    pub(super) fn build_batch<N, A, B>(
+        nodes: usize, edges: usize, bytes: usize, payload_budget: usize,
+        names: impl IntoIterator<Item = N>,
+        relations: impl IntoIterator<Item = (A, B)>,
+        name_key: impl Fn(&N) -> &R::Key,
+        source_key: impl Fn(&A) -> &R::Key,
+        target_key: impl Fn(&B) -> &R::Key,
+    ) -> Result<Self, &'static str> {
         let mut graph = Self::with_payload_budget(nodes, edges, bytes, payload_budget);
-        for name in names { graph.register(name.as_ref())?; }
+        for name in names { graph.register(name_key(&name))?; }
         for (prerequisite, dependent) in relations {
-            let a = graph.registry.lookup(prerequisite.as_ref()).ok_or("unknown prerequisite")?;
-            let b = graph.registry.lookup(dependent.as_ref()).ok_or("unknown dependent")?;
+            let a = graph.registry.lookup(source_key(&prerequisite)).ok_or("unknown prerequisite")?;
+            let b = graph.registry.lookup(target_key(&dependent)).ok_or("unknown dependent")?;
             if a == b { return Err("cycle"); }
             if graph.reverse[a.index()].contains(&b) { continue; }
             if graph.edges >= graph.edge_limit { return Err("edge capacity"); }
@@ -59,9 +75,6 @@ impl SharedGraph<IdentityRegistry> {
         Ok(graph)
     }
 
-}
-
-impl<R: RegistryContract> SharedGraph<R> {
     pub fn with_payload_budget(nodes: usize, edges: usize, bytes: usize, payload_budget: usize) -> Self {
         let mut graph = Self::new(nodes, edges, bytes);
         graph.payload_budget = payload_budget;
