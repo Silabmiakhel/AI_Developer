@@ -3,6 +3,7 @@
 
 mod chunking;
 mod document;
+mod deputy;
 mod embedding;
 mod faiss;
 mod http;
@@ -199,6 +200,7 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
         }
 
         // ---------- KB settings (Model Panel -> Knowledge Base Settings) ----------
+        ("GET", "/deputy/settings") => ("200 OK".into(), ct, deputy::settings_json()),
         ("GET", "/kb/settings") => {
             let s = kb.settings.read().unwrap();
             ("200 OK".into(), ct, s.to_json())
