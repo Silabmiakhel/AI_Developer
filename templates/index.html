@@ -484,6 +484,13 @@
           <details open><summary>{{ report.kind }} — {{ report.status }} — {{ report.elapsed_ms }} ms</summary>
           <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{ report.output }}</pre></details>
           {% empty %}<p>No benchmark has been run since core startup.</p>{% endfor %}
+          <h3>Persistent Benchmark History</h3>
+          <p>Latest 20 runs; all runs retained in MySQL. A running record without a live job may indicate an interrupted execution.</p>
+          {% for run in benchmark_status.history %}
+          <details><summary>{{ run.started_at }} — {{ run.kind }} — {{ run.status }}</summary>
+          <p>ID: {{ run.id }} | Requested by: {{ run.reviewer }} | Finished: {{ run.finished_at|default_if_none:'Not recorded' }} | Duration: {{ run.elapsed_ms }} ms</p>
+          <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{ run.output }}</pre></details>
+          {% empty %}<p>No saved runs.</p>{% endfor %}
           {% else %}<p>Benchmark manager unavailable or admin token not configured.</p>{% endif %}
           <h3>Cache Benchmark</h3>
           <p>Isolated Moka benchmark — no production cache mutation.</p>
