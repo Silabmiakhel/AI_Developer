@@ -26,11 +26,13 @@ impl DependencyGate {
     ) -> Result<Self, &'static str> {
         let mut gate = Self::new(nodes, edges, identity_bytes, payload_bytes);
         for &(id, kind) in records { gate.register(id, kind)?; }
-        for &edge in relations { gate.check_endpoints(edge)?; }
-        gate.graph.finish_batch(
-            relations.iter().filter(|e| e.kind().is_computational())
-                .map(|e| (e.source(), e.target())),
-            PersistentNodeId::as_nonzero, PersistentNodeId::as_nonzero)?;
+        for &edge in relations {
+            let (a, b) = gate.check_endpoints(edge)?;
+            if edge.kind().is_computational() {
+                gate.graph.insert_batch_resolved(a, b)?;
+            }
+        }
+        gate.graph.rebuild_topological_order()?;
         gate.validate()?;
         Ok(gate)
     }
