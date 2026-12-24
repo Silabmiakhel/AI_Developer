@@ -1,3 +1,4 @@
+pub mod numeric_graph;
 pub mod interning;
 pub mod graph;
 use blake2::{Blake2b512,Digest};
