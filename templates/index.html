@@ -464,6 +464,12 @@
           <p>Cached entries: {{ fast_aq_index.exact_entries }}</p>
           <p>Validated cache hits: {{ fast_aq_index.exact_hits }}</p>
           <p>Cache misses: {{ fast_aq_index.exact_misses }}</p>
+          <h3>Cache Benchmark</h3>
+          <p>Isolated Moka benchmark — CLI only; no production cache mutation.</p>
+          <p>Capacities: 100 / 1,000 / 10,000; threads: 1 / 2 / 4; 2 seconds per workload.</p>
+          <p>Metrics: P50, P95, P99, P99.9, operations/sec, hit rate, process RSS and CPU.</p>
+          <code>cargo run --release --bin bench_moka</code>
+          <p>Results are emitted as CSV. No benchmark results have been imported into this panel.</p>
           <h2>Semantic Index Engine</h2>
           <p>Index: {{ fast_aq_index.index_type|default:"Unavailable" }}</p>
           <p>Resident vectors: {{ fast_aq_index.resident_vectors|default_if_none:"Unavailable" }}</p>
