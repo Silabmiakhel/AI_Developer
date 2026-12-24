@@ -1,9 +1,41 @@
 <section class="panel-shell" aria-label="Deputy">
   <header class="panel-header"><div><h1 class="chat-title">Deputy</h1><p class="chat-subtitle">Persistent student and learning system</p></div></header>
+  <nav class="tab-bar" aria-label="Deputy settings">
+    {% for key, label in deputy_tabs %}
+    <a class="tab-btn {% if deputy_tab == key %}is-active{% endif %}" href="/?page=deputy&amp;tab={{ key }}" {% if deputy_tab == key %}aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
   <div class="panel-body">
-    <p class="settings-note">Initial interface — learning engine and persistent storage are not implemented yet.</p>
-    <h2>Learning &amp; Training</h2><p>Teacher models, training tasks and validated learning experiences.</p>
-    <h2>Memory &amp; Capabilities</h2><p>Persistent identity, knowledge and skill registry.</p>
-    <h2>Evaluation &amp; Error Diagnosis</h2><p>Tests, progress, errors and approval history.</p>
+    {% if not deputy_ready %}
+    <p class="settings-note" role="status">Deputy configuration unavailable. Check the Rust core.</p>
+    {% else %}
+    <p class="settings-note">Read-only initial configuration. Training and editable settings are not implemented yet.</p>
+    {% if deputy_tab == 'general' %}
+    <h2>General Settings</h2>
+    <p>Enabled: {{ deputy_settings.enabled|yesno:"Yes,No,Unknown" }}</p>
+    <p>Status: {{ deputy_settings.status }}</p>
+    {% elif deputy_tab == 'teachers' %}
+    <h2>Teacher Models</h2>
+    <p>Authorization required: {{ deputy_settings.teacher_authorization_required|yesno:"Yes,No,Unknown" }}</p>
+    <p>Teacher registry: not implemented.</p>
+    {% elif deputy_tab == 'learning' %}
+    <h2>Learning &amp; Training</h2>
+    <p>Automatic learning: {{ deputy_settings.automatic_learning|yesno:"Yes,No,Unknown" }}</p>
+    <p>Weight training: {{ deputy_settings.weight_training|yesno:"Yes,No,Unknown" }}</p>
+    {% elif deputy_tab == 'memory' %}
+    <h2>Persistent Memory</h2>
+    <p>Memory ready: {{ deputy_settings.persistent_memory_ready|yesno:"Yes,No,Unknown" }}</p>
+    {% elif deputy_tab == 'capabilities' %}
+    <h2>Capability Registry</h2><p>Skill registry and transfer: not implemented.</p>
+    {% elif deputy_tab == 'evaluation' %}
+    <h2>Evaluation &amp; Error Diagnosis</h2>
+    <p>Validation required: {{ deputy_settings.validation_required|yesno:"Yes,No,Unknown" }}</p>
+    <p>Test history and error diagnosis: not implemented.</p>
+    {% elif deputy_tab == 'governance' %}
+    <h2>Governance</h2>
+    <p>KB evidence required: {{ deputy_settings.kb_evidence_required|yesno:"Yes,No,Unknown" }}</p>
+    <p>Approval required: {{ deputy_settings.approval_required|yesno:"Yes,No,Unknown" }}</p>
+    {% endif %}
+    {% endif %}
   </div>
 </section>
