@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS fast_aq_entries (
     INDEX idx_fast_aq_status (status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS fast_aq_duplicate_keys (
+    fingerprint CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS knowledge_settings (
     `key` VARCHAR(128) NOT NULL PRIMARY KEY,
     `value` TEXT NOT NULL,
@@ -209,6 +213,12 @@ impl Mysql {
             }
             conn.exec_drop(stmt, ()).map_err(|e| format!("schema: {}", e))?;
         }
+        // Register existing entries without deleting historical duplicates.
+        let existing: Vec<(String, String)> = conn.query("SELECT question, answer FROM fast_aq_entries").map_err(|e| e.to_string())?;
+        for (question, answer) in existing {
+            conn.exec_drop("INSERT INTO fast_aq_duplicate_keys (fingerprint) VALUES (SHA2(?, 256)) ON DUPLICATE KEY UPDATE fingerprint = fingerprint",
+                (fast_aq_key(&question, &answer),)).map_err(|e| e.to_string())?;
+        }
         // Idempotent migration for existing databases created before content_hash.
         let has_col: Option<i64> = conn.exec_first(
             "SELECT COUNT(*) FROM information_schema.COLUMNS
@@ -245,13 +255,21 @@ impl Mysql {
             .map_err(|e| e.to_string())
     }
 
-    pub fn insert_fast_aq_draft(&self, question: &str, answer: &str, language: &str, evidence: &str) -> Result<String, String> {
+    pub fn insert_fast_aq_draft(&self, question: &str, answer: &str, language: &str, evidence: &str) -> Result<Option<String>, String> {
         let id = simple_uuid();
-        self.conn()?.exec_drop(
+        let mut conn = self.conn()?;
+        let mut tx = conn.start_transaction(mysql::TxOpts::default()).map_err(|e| e.to_string())?;
+        match tx.exec_drop("INSERT INTO fast_aq_duplicate_keys (fingerprint) VALUES (SHA2(?, 256))", (fast_aq_key(question, answer),)) {
+            Ok(()) => (),
+            Err(mysql::Error::MySqlError(e)) if e.code == 1062 => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        }
+        tx.exec_drop(
             "INSERT INTO fast_aq_entries (id, question, answer, language, evidence_json, status) VALUES (?, ?, ?, ?, ?, 'draft')",
             (&id, question, answer, language, evidence),
         ).map_err(|e| e.to_string())?;
-        Ok(id)
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(Some(id))
     }
 
     // ---------- settings ----------
@@ -642,3 +660,21 @@ mod tests {
 
 
 
+
+
+fn fast_aq_key(question: &str, answer: &str) -> String {
+    let q = question.split_whitespace().collect::<Vec<_>>().join(" ");
+    let a = answer.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{}:{}{}", q.len(), q, a)
+}
+
+#[cfg(test)]
+mod fast_aq_duplicate_tests {
+    use super::fast_aq_key;
+    #[test]
+    fn whitespace_variants_match() {
+        assert_eq!(fast_aq_key("  a  b ", "c\nd"), fast_aq_key("a b", "c d"));
+        assert_ne!(fast_aq_key("a b", "c"), fast_aq_key("a b", "d"));
+        assert_ne!(fast_aq_key("ab", "c"), fast_aq_key("a", "bc"));
+    }
+}
