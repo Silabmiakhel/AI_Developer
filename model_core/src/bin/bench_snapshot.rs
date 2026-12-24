@@ -1,6 +1,9 @@
 #[path="../faiss.rs"] mod faiss;
 #[path="../fast_aq_snapshot.rs"] mod fast_aq_snapshot;
-use faiss::{FaissStore, deterministic_vectors};
+use faiss::FaissStore;
+#[path = "../faiss/validation.rs"]
+mod validation;
+use validation::deterministic_vectors;
 use fast_aq_snapshot::{fingerprint,save_to,load_from};
 use std::{fs,path::PathBuf,time::{Instant,SystemTime,UNIX_EPOCH}};
 struct Scratch(PathBuf);
