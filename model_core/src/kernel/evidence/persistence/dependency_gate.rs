@@ -354,3 +354,74 @@ mod resolved_regression {
         gate.validate().unwrap();
     }
 }
+
+#[cfg(test)]
+mod resolved_benchmark {
+    use super::*;
+    use super::super::relation_kind::RelationKind;
+    use std::time::Instant;
+
+    // BENCH-UEGDI-034: isolate edge path changes; identical current registration.
+    #[test]
+    #[ignore]
+    fn benchmark_resolved_dependency_paths() {
+        println!("nodes,shape,path,mode,p50_us,p95_us");
+        for n in [1000usize,10000,100000] {
+            let records: Vec<_> = (0..n).map(|i|
+                (PersistentNodeId::new(u64::MAX-i as u64).unwrap(),NodeKind::Skill)).collect();
+            for shape in ["chain","tree","layered"] {
+                let mut relations = Vec::new();
+                for i in 1..n {
+                    let mut add = |a:usize| relations.push(GraphEdge::new(
+                        records[a].0,records[i].0,RelationKind::Requires).unwrap());
+                    match shape {
+                        "chain" => add(i-1),
+                        "tree" => add((i-1)/2),
+                        _ => for d in 1..=4 { if i>=d { add(i-d); } },
+                    }
+                }
+                let e = relations.len();
+                for bulk in [false,true] {
+                    let mut samples = [Vec::new(),Vec::new()];
+                    for round in 0..24 {
+                        for offset in 0..2 {
+                            let mode=(round+offset)%2;
+                            let start=Instant::now();
+                            let gate = if bulk && mode==1 {
+                                DependencyGate::from_batch(n,e,n*8,n*8+e*4,&records,&relations).unwrap()
+                            } else {
+                                let mut g=DependencyGate::new(n,e,n*8,n*8+e*4);
+                                for &(id,kind) in &records { g.register(id,kind).unwrap(); }
+                                if bulk {
+                                    for &edge in &relations { g.check_endpoints(edge).unwrap(); }
+                                    g.graph.finish_batch(relations.iter().map(|edge| (edge.source(),edge.target())),
+                                        PersistentNodeId::as_nonzero,PersistentNodeId::as_nonzero).unwrap();
+                                } else {
+                                    for &edge in &relations {
+                                        if mode==0 {
+                                            g.check_endpoints(edge).unwrap();
+                                            g.graph.connect(edge.source().as_nonzero(),edge.target().as_nonzero()).unwrap();
+                                        } else { g.admit(edge).unwrap(); }
+                                    }
+                                }
+                                g.validate().unwrap();
+                                g
+                            };
+                            let elapsed=start.elapsed().as_micros();
+                            let report=gate.graph.memory_report().unwrap();
+                            assert_eq!((report.nodes,report.edges),(n,e));
+                            assert_eq!(gate.graph.affected(records[0].0.as_nonzero()).len(),n);
+                            std::hint::black_box(&gate);
+                            if round>=3 { samples[mode].push(elapsed); }
+                        }
+                    }
+                    for mode in 0..2 {
+                        samples[mode].sort_unstable();
+                        println!("{},{},{},{},{},{}",n,shape,if bulk {"bulk"} else {"incremental"},
+                            ["repeated","resolved"][mode],samples[mode][10],samples[mode][19]);
+                    }
+                }
+            }
+        }
+    }
+}
