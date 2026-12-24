@@ -170,6 +170,18 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
     };
 
     match (method, path) {
+        ("POST", "/fast-aq/approve") => {
+            let secret = std::env::var("MADAR_FAST_AQ_ADMIN_TOKEN").unwrap_or_default();
+            let Some(root) = Json::parse(&body_str) else { return err_json("400 Bad Request", "Invalid JSON"); };
+            if secret.len() < 32 || root.get_str("token") != Some(secret.as_str()) {
+                return err_json("403 Forbidden", "Approval authorization required");
+            }
+            match db.approve_fast_aq(root.get_str("id").unwrap_or(""), root.get_str("reviewer").unwrap_or("")) {
+                Ok(true) => ("200 OK".into(), ct, "{\"ok\":true}".into()),
+                Ok(false) => err_json("409 Conflict", "Draft or indexed evidence unavailable"),
+                Err(_) => err_json("500 Internal Server Error", "Approval failed"),
+            }
+        }
         ("GET", "/fast-aq/entries") => {
             match db.list_fast_aq() {
                 Ok(rows) => {
