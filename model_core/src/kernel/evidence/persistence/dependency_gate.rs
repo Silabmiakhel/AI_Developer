@@ -2,7 +2,7 @@
 use super::dense_kind_store::DenseKindStore;
 use super::{compatibility, edge::GraphEdge,
     node_id::PersistentNodeId, node_kind::NodeKind};
-use super::super::{numeric_graph::SharedGraph, native_registry::NativeRegistry};
+use super::super::{numeric_graph::SharedGraph, native_registry::NativeRegistry, interning::NodeId};
 type NativeGraph = SharedGraph<NativeRegistry>;
 
 pub struct DependencyGate {
@@ -54,22 +54,24 @@ impl DependencyGate {
         self.graph.dense_id(id.as_nonzero()).and_then(|slot| self.kinds.get(slot))
     }
 
-    fn check_endpoints(&self, edge: GraphEdge) -> Result<(), &'static str> {
-        let source = self.kind_of(edge.source()).ok_or("unknown source")?;
-        let target = self.kind_of(edge.target()).ok_or("unknown target")?;
+    /// FN-UEGDI-048: resolve each endpoint once and validate its typed slot.
+    fn check_endpoints(&self, edge: GraphEdge) -> Result<(NodeId, NodeId), &'static str> {
+        let a = self.graph.dense_id(edge.source().as_nonzero()).ok_or("unknown source")?;
+        let source = self.kinds.get(a).ok_or("node kind cardinality")?;
+        let b = self.graph.dense_id(edge.target().as_nonzero()).ok_or("unknown target")?;
+        let target = self.kinds.get(b).ok_or("node kind cardinality")?;
         if !compatibility::allows(source, target, edge.kind()) {
             return Err("incompatible endpoints");
         }
-        Ok(())
+        Ok((a, b))
     }
 
     /// Returns true for admitted computational dependencies (including duplicates).
     /// False means a compatible semantic edge was excluded, not persisted.
     pub fn admit(&mut self, edge: GraphEdge) -> Result<bool, &'static str> {
-        self.check_endpoints(edge)?;
+        let (a, b) = self.check_endpoints(edge)?;
         if !edge.kind().is_computational() { return Ok(false); }
-        self.graph.connect(edge.source().as_nonzero(),
-            edge.target().as_nonzero())?;
+        self.graph.connect_resolved(a, b)?;
         Ok(true)
     }
 
