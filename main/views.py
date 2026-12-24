@@ -473,7 +473,10 @@ def _rust_kb_proxy(path, method='GET', payload=None):
 def _fast_aq_page(request, saved=False, error=False, duplicate=False):
     context = {'active_page': 'fast-aq', 'page_title': PAGES['fast-aq'],
                'core_url': CORE_URL, 'fast_aq_saved': saved, 'fast_aq_error': error, 'fast_aq_duplicate': duplicate}
+    context['fast_aq_tab'] = 'settings' if request.GET.get('tab') == 'settings' or request.POST.get('action') == 'settings' else 'answers'
     if request.user.is_staff:
+        index_response = _rust_kb_proxy('/fast-aq/index-status')
+        context['fast_aq_index'] = json.loads(index_response.content) if index_response.status_code == 200 else {}
         settings_response = _rust_kb_proxy('/fast-aq/settings')
         settings_data = json.loads(settings_response.content)
         context['fast_aq_settings_ready'] = settings_response.status_code == 200 and settings_data.get('ok', False)
