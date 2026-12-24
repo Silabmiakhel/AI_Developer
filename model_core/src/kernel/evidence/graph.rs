@@ -28,6 +28,31 @@ impl DependencyGraph {
         seen
     }
 
+    /// Kahn ordering of the affected induced subgraph; prerequisites outside
+    /// this subgraph must be independently validated by the caller.
+    pub fn impact_order(&self, root: &str) -> Result<Vec<String>, &'static str> {
+        let affected = self.affected(root);
+        let mut degree: HashMap<&str, usize> = affected.iter().map(|n| (n.as_str(), 0)).collect();
+        for node in &affected {
+            for child in &self.reverse[node] {
+                if let Some(d) = degree.get_mut(child.as_str()) { *d += 1; }
+            }
+        }
+        let mut ready: VecDeque<&str> = degree.iter().filter_map(|(&n, &d)| (d == 0).then_some(n)).collect();
+        let mut order = Vec::with_capacity(affected.len());
+        while let Some(node) = ready.pop_front() {
+            order.push(node.to_owned());
+            for child in &self.reverse[node] {
+                if let Some(d) = degree.get_mut(child.as_str()) {
+                    *d -= 1;
+                    if *d == 0 { ready.push_back(child.as_str()); }
+                }
+            }
+        }
+        if order.len() != affected.len() { return Err("cycle"); }
+        Ok(order)
+    }
+
     pub fn connect(&mut self, prerequisite: &str, dependent: &str) -> Result<(), &'static str> {
         if prerequisite.is_empty() || dependent.is_empty() || prerequisite.len() > 128 || dependent.len() > 128 {
             return Err("invalid node identity");
@@ -54,6 +79,11 @@ mod tests {
         let mut g = DependencyGraph::new(5, 5);
         for (a,b) in [("a","b"),("a","c"),("b","d"),("c","d")] { g.connect(a,b).unwrap(); }
         assert_eq!(g.affected("a").len(),4);
+        let order = g.impact_order("a").unwrap();
+        assert_eq!(order.first().unwrap(), "a");
+        assert_eq!(order.last().unwrap(), "d");
+        assert_eq!(order.len(), 4);
+        assert!(g.impact_order("unknown").unwrap().is_empty());
         assert_eq!(g.affected("b").len(),2);
         assert!(g.connect("d","a").is_err());
         assert!(g.connect("a","a").is_err());
