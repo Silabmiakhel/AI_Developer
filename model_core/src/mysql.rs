@@ -270,6 +270,11 @@ impl Mysql {
         Ok(true)
     }
 
+    pub fn fast_aq_semantic_questions(&self) -> Result<Vec<String>, String> {
+        self.conn()?.query("SELECT DISTINCT question FROM fast_aq_entries WHERE status='approved' AND approved_at IS NOT NULL AND approved_by IS NOT NULL ORDER BY question LIMIT 201")
+            .map_err(|e| e.to_string())
+    }
+
     pub fn fast_aq_candidate(&self, question: &str) -> Result<Option<(String, String, String)>, String> {
         let rows: Vec<(String, String, String, String)> = self.conn()?.exec(
             "SELECT id, question, answer, CAST(evidence_json AS CHAR) FROM fast_aq_entries WHERE status='approved' AND approved_at IS NOT NULL AND approved_by IS NOT NULL AND BINARY question = BINARY ? LIMIT 2",
