@@ -37,16 +37,17 @@ impl DependencyGate {
 
     // FN-UEGDI-045: reserve metadata before graph mutation.
     pub fn register(&mut self, id: PersistentNodeId, kind: NodeKind) -> Result<(), &'static str> {
-        if let Some(slot) = self.graph.dense_id(id.as_nonzero()) {
-            let existing = self.kinds.get(slot).ok_or("node kind cardinality")?;
-            return if existing == kind { Ok(()) } else { Err("node kind conflict") };
-        }
-        if self.graph.node_count() != self.kinds.len() {
-            return Err("node kind cardinality");
-        }
-        self.kinds.reserve_next()?;
-        self.graph.register(id.as_nonzero())?;
-        self.kinds.push_reserved(kind);
+        let count = self.graph.node_count();
+        let kinds = &mut self.kinds;
+        let inserted = self.graph.register_with(id.as_nonzero(), |existing| {
+            if let Some(slot) = existing {
+                let current = kinds.get(slot).ok_or("node kind cardinality")?;
+                return if current == kind { Ok(()) } else { Err("node kind conflict") };
+            }
+            if count != kinds.len() { return Err("node kind cardinality"); }
+            kinds.reserve_next()
+        })?;
+        if inserted { kinds.push_reserved(kind); }
         Ok(())
     }
 
