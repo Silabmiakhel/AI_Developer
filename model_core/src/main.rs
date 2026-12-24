@@ -327,7 +327,7 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
         }
 
         // ---------- Model/vector boundaries ----------
-        ("POST", "/chat") => route_chat(method, path, &body_str, state),
+        ("POST", "/chat") => route_chat(&body_str, state),
         ("POST", "/embed") | ("POST", "/embeddings") => route_embed(&body_str, state),
 
         // ---------- Vectorized Files & KB processing ----------
@@ -386,7 +386,7 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
                 } else if let Some(id) = rest.strip_suffix("/delete") {
                     if method == "POST" { return route_delete(id, &kb); }
                 } else if method == "GET" {
-                    return route_view_book(rest, &kb, &db);
+                    return route_view_book(rest, &db);
                 }
             }
             ("404 Not Found".into(), ct, "{\"error\":\"not found\"}".into())
@@ -403,7 +403,7 @@ fn make_embedder(state: &Arc<Mutex<AppState>>) -> Arc<dyn Fn(&[String], &str) ->
     })
 }
 
-fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>>) -> (String, String, String) {
+fn route_chat(body: &str, state: &Arc<Mutex<AppState>>) -> (String, String, String) {
     let ct = json_ct();
     let req = Json::parse(body).unwrap_or(Json::Null);
     let message = req.get_str("message").unwrap_or("").trim().to_string();
@@ -646,7 +646,7 @@ fn index_book_with_state(book_id: &str, kb: &Arc<Pipeline>, state: &Arc<Mutex<Ap
     kb.index_book(book_id, embedder.as_ref())
 }
 
-fn route_view_book(id: &str, kb: &Arc<Pipeline>, db: &Arc<Mysql>) -> (String, String, String) {
+fn route_view_book(id: &str, db: &Arc<Mysql>) -> (String, String, String) {
     let ct = json_ct();
     match db.get_book(id) {
         Ok(Some(b)) => {
