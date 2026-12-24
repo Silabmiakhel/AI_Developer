@@ -17,6 +17,41 @@ impl DependencyGate {
         }
     }
 
+    /// FN-UEGDI-036: construct a private validated dependency snapshot.
+    /// Input slices are caller-owned; semantic edges are checked but not retained.
+    pub fn from_batch(
+        nodes: usize, edges: usize, identity_bytes: usize, payload_bytes: usize,
+        records: &[(PersistentNodeId, NodeKind)], relations: &[GraphEdge],
+    ) -> Result<Self, &'static str> {
+        let mut kinds = HashMap::new();
+        let mut names = HashMap::new();
+        for &(id, kind) in records {
+            if let Some(existing) = kinds.get(&id) {
+                if *existing != kind { return Err("node kind conflict"); }
+                continue;
+            }
+            if kinds.len() >= nodes { return Err("node capacity"); }
+            kinds.try_reserve(1).map_err(|_| "allocation")?;
+            names.try_reserve(1).map_err(|_| "allocation")?;
+            kinds.insert(id, kind);
+            names.insert(id, GraphIdentity::new(id));
+        }
+        for edge in relations {
+            let source = *kinds.get(&edge.source()).ok_or("unknown source")?;
+            let target = *kinds.get(&edge.target()).ok_or("unknown target")?;
+            if !compatibility::allows(source, target, edge.kind()) {
+                return Err("incompatible endpoints");
+            }
+        }
+        let graph = NumericGraph::from_batch(nodes, edges, identity_bytes, payload_bytes,
+            names.values().map(GraphIdentity::as_str),
+            relations.iter().filter(|e| e.kind().is_computational()).map(|e|
+                (names[&e.source()].as_str(), names[&e.target()].as_str())))?;
+        let gate = Self { graph, kinds };
+        gate.validate()?;
+        Ok(gate)
+    }
+
     pub fn register(&mut self, id: PersistentNodeId, kind: NodeKind) -> Result<(), &'static str> {
         if let Some(existing) = self.kinds.get(&id) {
             return if *existing == kind { Ok(()) } else { Err("node kind conflict") };
@@ -57,6 +92,26 @@ mod tests {
     fn id(n: u64) -> PersistentNodeId { PersistentNodeId::new(n).unwrap() }
     fn edge(a: u64, b: u64, kind: RelationKind) -> GraphEdge {
         GraphEdge::new(id(a), id(b), kind).unwrap()
+    }
+
+    #[test]
+    fn batch_validation_and_cycle_rejection() {
+        let records = [(id(1), NodeKind::Skill), (id(2), NodeKind::Skill),
+            (id(3), NodeKind::Skill)];
+        let a = edge(1,2,RelationKind::Requires);
+        let b = edge(2,3,RelationKind::Requires);
+        let semantic = edge(3,1,RelationKind::RelatedTo);
+        let gate = DependencyGate::from_batch(3, 3, 60, 100, &records,
+            &[a,b,a,semantic]).unwrap();
+        assert_eq!(gate.graph.memory_report().unwrap().edges, 2);
+        gate.validate().unwrap();
+        assert!(matches!(DependencyGate::from_batch(3,3,60,100,&records,
+            &[a,b,edge(3,1,RelationKind::Requires)]), Err("cycle")));
+        assert!(matches!(DependencyGate::from_batch(3,3,60,100,&records,
+            &[edge(1,4,RelationKind::RelatedTo)]), Err("unknown target")));
+        assert!(DependencyGate::from_batch(2,3,60,100,&records,&[]).is_err());
+        assert!(DependencyGate::from_batch(3,1,60,100,&records,&[a,b]).is_err());
+        assert!(DependencyGate::from_batch(3,3,60,1,&records,&[a]).is_err());
     }
 
     #[test]
