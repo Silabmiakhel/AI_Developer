@@ -68,3 +68,45 @@ fn benchmark_dense_kind_storage() {
         }
     }
 }
+
+// BENCH-UEGDI-033: resident memory with identical prebuilt native registry.
+#[test]
+#[ignore]
+fn benchmark_dense_kind_resident_memory() {
+    use sysinfo::{System,get_current_pid};
+    fn rss() -> u64 {
+        let system = System::new_all();
+        system.process(get_current_pid().unwrap()).unwrap().memory()
+    }
+    let mode = std::env::var("MADAR_BENCH_KIND").unwrap();
+    let n: usize = std::env::var("MADAR_BENCH_NODES").unwrap().parse().unwrap();
+    assert!([10000,100000,1000000].contains(&n));
+    assert!(mode=="hash" || mode=="dense");
+    let key = |i:usize| NonZeroU64::new(u64::MAX-i as u64).unwrap();
+    let kinds = [NodeKind::Book,NodeKind::Chunk,NodeKind::Evidence,NodeKind::Claim,
+        NodeKind::Experience,NodeKind::Skill,NodeKind::Capability];
+    let mut graph = SharedGraph::<NativeRegistry>::with_payload_budget(n,0,n*8,n*8);
+    for i in 0..n { graph.register(&key(i)).unwrap(); }
+    graph.validate().unwrap();
+    let before = rss();
+    let (after, capacity, slot);
+    if mode=="hash" {
+        let mut map = HashMap::new();
+        for i in 0..n { map.try_reserve(1).unwrap(); map.insert(key(i),kinds[i%7]); }
+        for i in 0..n { assert_eq!(map.get(&key(i)),Some(&kinds[i%7])); }
+        capacity=map.capacity();
+        slot=std::mem::size_of::<(NonZeroU64,NodeKind)>();
+        after=rss();
+        black_box(&map);
+    } else {
+        let mut store = DenseKindStore::default();
+        for i in 0..n { store.reserve_next().unwrap(); store.push_reserved(kinds[i%7]); }
+        for i in 0..n { assert_eq!(store.get(graph.dense_id(&key(i)).unwrap()),Some(kinds[i%7])); }
+        capacity=store.capacity();
+        slot=std::mem::size_of::<NodeKind>();
+        after=rss();
+        black_box(&store);
+    }
+    black_box(&graph);
+    println!("KIND_MEMORY,{},{},{},{},{},{},{}",n,mode,before,after,after as i128-before as i128,capacity,slot);
+}
