@@ -6,17 +6,17 @@ mod chunking;
 mod document;
 mod deputy;
 mod embedding;
-mod faiss;
+use madar_model_core::faiss;
 #[cfg(test)]
 mod fast_aq_semantic;
 mod fast_aq_index;
 mod benchmark_manager;
 mod resource_metrics;
-mod fast_aq_snapshot;
+use madar_model_core::fast_aq_snapshot;
 mod fast_aq_exact;
 mod output_validation;
 mod http;
-mod json;
+use madar_model_core::json;
 mod mysql;
 mod pipeline;
 
