@@ -13,3 +13,6 @@ pub mod id_adapter;
 pub mod dependency_gate;
 
 mod dense_kind_store;
+
+#[cfg(test)]
+mod dense_kind_benchmark;
