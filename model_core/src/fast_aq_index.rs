@@ -26,28 +26,49 @@ pub fn invalidate() {
     if let Ok(_publish) = PUBLISH.lock() {
         GENERATION.fetch_add(1, Ordering::AcqRel);
     }
+    let (lock, cv) = wake();
+    if let Ok(mut pending) = lock.lock() { *pending = true; cv.notify_one(); }
 }
 pub fn count() -> usize { cache().load_full().map(|r| r.index.len() as usize).unwrap_or(0) }
 pub fn generation() -> u64 { GENERATION.load(Ordering::Acquire) }
 pub fn active_generation() -> Option<u64> { cache().load_full().map(|r| r.generation) }
 pub fn rebuilding() -> bool { BUILD.try_lock().is_err() }
 
-pub fn find<F>(db: &Mysql, model: &str, version: &str, message: &str, embed: F) -> Option<String>
-where F: Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> {
+static WAKE: OnceLock<(Mutex<bool>, std::sync::Condvar)> = OnceLock::new();
+static WORKER_STARTED: OnceLock<()> = OnceLock::new();
+static WORKER_ERRORS: AtomicU64 = AtomicU64::new(0);
+static WORKER_RUNS: AtomicU64 = AtomicU64::new(0);
+fn wake() -> &'static (Mutex<bool>, std::sync::Condvar) {
+    WAKE.get_or_init(|| (Mutex::new(false), std::sync::Condvar::new()))
+}
+pub fn worker_stats() -> (bool,u64,u64) {
+    (WORKER_STARTED.get().is_some(), WORKER_RUNS.load(Ordering::Relaxed), WORKER_ERRORS.load(Ordering::Relaxed))
+}
+pub fn start_worker(db: Arc<Mysql>, model: String, version: String,
+    embed: Arc<dyn Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> + Send + Sync>) {
+    if WORKER_STARTED.set(()).is_err() { return; }
+    std::thread::spawn(move || loop {
+        WORKER_RUNS.fetch_add(1, Ordering::Relaxed);
+        if refresh(&db, &model, &version, embed.as_ref()).is_none() {
+            WORKER_ERRORS.fetch_add(1, Ordering::Relaxed);
+        }
+        let (lock, cv) = wake();
+        let Ok(pending) = lock.lock() else { break; };
+        let Ok((mut pending, _)) = cv.wait_timeout_while(pending, Duration::from_secs(30), |p| !*p) else { break; };
+        *pending = false;
+    });
+}
+fn refresh<F>(db: &Mysql, model: &str, version: &str, embed: &F) -> Option<()>
+where F: Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> + ?Sized {
     let key = hash(&format!("normalized-v1:{}:{}", model, version));
-    let current = cache().load_full();
+    let _builder = BUILD.lock().ok()?;
     let generation = GENERATION.load(Ordering::Acquire);
-    let fresh = current.as_ref().map(|r| r.key == key && r.generation == generation && r.built.elapsed() < Duration::from_secs(30)).unwrap_or(false);
-    if !fresh {
-      if let Ok(_builder) = BUILD.try_lock() {
-        let generation = GENERATION.load(Ordering::Acquire);
-        let latest = cache().load_full();
-        if !latest.as_ref().map(|r| r.key == key && r.generation == generation && r.built.elapsed() < Duration::from_secs(30)).unwrap_or(false) {
         let questions = db.fast_aq_semantic_questions().ok()?;
-        if questions.is_empty() || questions.len() > 10000 {
+        if questions.len() > 10000 { return None; }
+        if questions.is_empty() {
             let _publish = PUBLISH.lock().ok()?;
             if GENERATION.load(Ordering::Acquire) == generation { cache().store(None); }
-            return None;
+            return Some(());
         }
         let snapshot_key = fast_aq_snapshot::fingerprint(&key, &questions);
         let mut index = fast_aq_snapshot::load(&snapshot_key, &questions);
@@ -79,9 +100,12 @@ where F: Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> {
         let next = Arc::new(Resident { key: key.clone(), generation, built: Instant::now(), index: index? });
         let _publish = PUBLISH.lock().ok()?;
         if GENERATION.load(Ordering::Acquire) == generation { cache().store(Some(next)); }
-        }
-      }
-    }
+
+    Some(())
+}
+pub fn find<F>(_db: &Mysql, model: &str, version: &str, message: &str, embed: F) -> Option<String>
+where F: Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String> {
+    let key = hash(&format!("normalized-v1:{}:{}", model, version));
     // Readers retain their own immutable snapshot even while another thread publishes.
     let snapshot = cache().load_full()?;
     if snapshot.key != key { return None; }
