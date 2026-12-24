@@ -1,7 +1,8 @@
 #[path = "../faiss.rs"]
 mod faiss;
 use faiss::{FaissStore, deterministic_vectors, reference_exact_l2};
-use std::time::Instant;
+use std::time::{Instant, Duration};
+use sysinfo::{System, Pid, ProcessesToUpdate};
 
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[((p * sorted.len() as f64).ceil() as usize).max(1).min(sorted.len()) - 1]
@@ -13,7 +14,7 @@ fn normalize(v: &mut [f32]) {
 fn main() -> Result<(), String> {
     let dim = 384;
     let queries = 100;
-    println!("vectors,dim,queries,build_ms,p50_us,p95_us,p99_us,recall_at_2,raw_vector_bytes");
+    println!("vectors,dim,queries,build_ms,p50_us,p95_us,p99_us,recall_at_2,raw_vector_bytes,rss_bytes,cpu_percent,search_sample_seconds");
     for n in [100usize, 1000, 10000] {
         let mut corpus = deterministic_vectors(n, dim, 42);
         for v in corpus.chunks_mut(dim) { normalize(v); }
@@ -35,8 +36,20 @@ fn main() -> Result<(), String> {
             let expected = reference_exact_l2(&corpus, dim, &q, 2);
             matches += hits.iter().filter(|(id,_)| expected.iter().any(|(j,_)| &ids[*j] == id)).count();
         }
+        // Separate sustained search phase: excludes the brute-force reference workload.
+        let pid = Pid::from_u32(std::process::id());
+        let mut sys = System::new();
+        let q = &corpus[..dim];
+        sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+        let phase = Instant::now();
+        while phase.elapsed() < Duration::from_secs(2) {
+            std::hint::black_box(index.search(q, 2)?);
+        }
+        sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+        let seconds = phase.elapsed().as_secs_f64();
+        let (rss,cpu) = sys.process(pid).map(|p| (p.memory().to_string(), p.cpu_usage().to_string())).unwrap_or_else(|| ("NA".into(),"NA".into()));
         times.sort_by(f64::total_cmp);
-        println!("{n},{dim},{queries},{build_ms:.3},{:.3},{:.3},{:.3},{:.6},{}", percentile(&times,0.50),percentile(&times,0.95),percentile(&times,0.99),matches as f64/(queries*2) as f64,n*dim*4);
+        println!("{n},{dim},{queries},{build_ms:.3},{:.3},{:.3},{:.3},{:.6},{},{rss},{cpu},{seconds:.3}", percentile(&times,0.50),percentile(&times,0.95),percentile(&times,0.99),matches as f64/(queries*2) as f64,n*dim*4);
     }
     Ok(())
 }
