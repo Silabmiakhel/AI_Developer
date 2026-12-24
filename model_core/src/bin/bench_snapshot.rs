@@ -1,9 +1,9 @@
 use madar_model_core::faiss;
 use madar_model_core::fast_aq_snapshot;
 use faiss::FaissStore;
-#[path = "../faiss/validation.rs"]
-mod validation;
-use validation::deterministic_vectors;
+#[path = "../faiss/test_vectors.rs"]
+mod test_vectors;
+use test_vectors::deterministic_vectors;
 use fast_aq_snapshot::{fingerprint,save_to,load_from};
 use std::{fs,path::PathBuf,time::{Instant,SystemTime,UNIX_EPOCH}};
 struct Scratch(PathBuf);
