@@ -69,6 +69,13 @@ CREATE TABLE IF NOT EXISTS fast_aq_entries (
     INDEX idx_fast_aq_status (status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS fast_aq_vectors (
+    model_key CHAR(128) CHARACTER SET ascii NOT NULL,
+    question_key CHAR(128) CHARACTER SET ascii NOT NULL,
+    vector LONGBLOB NOT NULL,
+    PRIMARY KEY (model_key, question_key)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS fast_aq_duplicate_keys (
     fingerprint CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY
 ) ENGINE=InnoDB;
@@ -270,8 +277,15 @@ impl Mysql {
         Ok(true)
     }
 
+    pub fn fast_aq_vector(&self, model: &str, question: &str) -> Result<Option<Vec<u8>>, String> {
+        self.conn()?.exec_first("SELECT vector FROM fast_aq_vectors WHERE model_key=? AND question_key=?", (model, question)).map_err(|e| e.to_string())
+    }
+    pub fn save_fast_aq_vector(&self, model: &str, question: &str, vector: &[u8]) -> Result<(), String> {
+        self.conn()?.exec_drop("INSERT INTO fast_aq_vectors (model_key,question_key,vector) VALUES (?,?,?) ON DUPLICATE KEY UPDATE vector=VALUES(vector)", (model,question,vector)).map_err(|e| e.to_string())
+    }
+
     pub fn fast_aq_semantic_questions(&self) -> Result<Vec<String>, String> {
-        self.conn()?.query("SELECT DISTINCT question FROM fast_aq_entries WHERE status='approved' AND approved_at IS NOT NULL AND approved_by IS NOT NULL ORDER BY question LIMIT 201")
+        self.conn()?.query("SELECT DISTINCT question FROM fast_aq_entries WHERE status='approved' AND approved_at IS NOT NULL AND approved_by IS NOT NULL ORDER BY question LIMIT 10001")
             .map_err(|e| e.to_string())
     }
 
