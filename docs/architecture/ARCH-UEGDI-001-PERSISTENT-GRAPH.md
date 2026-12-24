@@ -103,3 +103,18 @@ User release run: 1 passed, 0 failed, 99 filtered, 6.70s, exit 0; compile 21.32s
 |100000|tree|11159100/16822900|8583900/13729800;8343000/15304100;795400/1359300|900/3300;700/1300;25900/47700|2300/4100;1200/2800;30500/41200|
 |100000|layered|25824400/29878800|31338000/41491000;25641700/32267000;2950200/5967300|14988200/17088500;12170200/14016800;1282400/1791200|600/700;500/500;1500/1700|
 Dense wide P50 faster than M in all nine cases (approx 10.10–13.07x); 100K layered 10.62x, middle 11.69x. Dense leaf can regress (100K tree 25.42x slower than S); allocator and bitset initialization contributions not isolated. One run, no whole-core speed claim, no production selection. G.1 complete; G.2 topological order next, then RSS and amortization. Adaptive selection remains a candidate, not implemented.
+
+### OPT-05.G.2 — BENCH-UEGDI-036
+Revision 33cbf88, user release run 1 passed, 0 failed, 100 filtered, 8.73s, exit 0; compile 15.67s. Four missing console rows recovered from same output file. Native identity output both paths, CSR maps dense IDs through prebuilt keys, mutable uses registry. Validation outside timer: cardinality, membership, uniqueness, every induced edge ordered. 3 warmups and 21 measured samples per mode/scenario, alternating order. P50/P95 ns; M mutable, D dense.
+|N|Shape|Wide M;D|Middle M;D|Leaf M;D|
+|---|---|---|---|---|
+|1000|chain|201400/258500;25000/42800|94400/144800;12600/20000|700/800;1200/1200|
+|1000|tree|208600/277200;20700/58600|800/800;1100/1300|1000/1000;1200/2200|
+|1000|layered|467900/864300;37400/85700|243900/248700;21500/21800|800/900;1300/1400|
+|10000|chain|3085200/3625700;296000/385500|972500/1836000;101200/175800|1800/2200;5800/6100|
+|10000|tree|1964400/2906900;173900/347800|600/700;3300/3300|600/700;3200/3300|
+|10000|layered|4364200/4978700;304800/340700|1985900/2356600;154000/158900|600/700;3200/3300|
+|100000|chain|43730400/72968300;4116800/6241200|15109200/23914800;2276000/3545700|1500/2300;473100/648000|
+|100000|tree|29711600/31248000;2759100/3026500|2200/2500;54000/58100|2400/7100;48900/77900|
+|100000|layered|71078100/96815000;4339800/4875400|27371900/37841000;2328400/3768500|1000/1800;32000/376600|
+Dense wins all 15 multi-node scenarios at P50 and loses all 12 single-node scenarios. 100K layered wide P50 16.38x, P95 19.86x; 100K chain leaf P50 regression 315.4x. Cause not isolated; full-size degree initialization and allocation are candidates. Leaf fast path, sparse Kahn, reusable/stamped workspace remain proposals, not implemented. One run, prebuilt snapshot, no publication/build cost or whole-core speed claim. G.2 complete; G.3 RSS next.
