@@ -10,7 +10,7 @@ fn rss() -> u64 {
 }
 fn main() {
     let args:Vec<String>=std::env::args().collect();
-    assert!((4..=6).contains(&args.len()),"usage: bench_graph_compare string|numeric tree|chain|layered N [ordered|shuffled] [recovery_interval]");
+    assert!((4..=6).contains(&args.len()),"usage: bench_graph_compare string|numeric|bulk tree|chain|layered N [ordered|shuffled] [recovery_interval]");
     let registration = args.get(4).map(String::as_str).unwrap_or("ordered");
     assert!(matches!(registration,"ordered"|"shuffled"));
     let interval:usize = args.get(5).map(|s|s.parse().unwrap()).unwrap_or(0);
@@ -72,6 +72,14 @@ fn main() {
             let mut g=graph::DependencyGraph::new(n,edges.len());
             for &(a,b) in &edges {g.connect(&names[a],&names[b]).unwrap();}
             measure!(g,g.identity_bytes());
+        }
+        "bulk"=> {
+            let g=numeric_graph::NumericGraph::from_batch(
+                n,edges.len(),n*128,usize::MAX,
+                registration_ids.iter().map(|&i|names[i].as_str()),
+                edges.iter().map(|&(a,b)|(names[a].as_str(),names[b].as_str())),
+            ).unwrap();
+            measure!(g,{let m=g.memory_report().unwrap();m.identity_bytes+m.edge_payload_bytes});
         }
         "numeric"=> {
             let mut g=numeric_graph::NumericGraph::new(n,edges.len(),n*128);
