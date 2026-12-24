@@ -27,3 +27,47 @@ Hardware and compiler version not supplied. Process memory samples are not graph
 
 ## Remaining gates
 Broader graph workload benchmarks, actual resource budget policy, durable MySQL transactions, version invalidation, live answer/deputy integration, website settings and benchmark controls, regression validation. Do not claim production readiness.
+
+## Numeric engine selection evidence (phase 1.8.5)
+Decision: select NumericGraph as production candidate, using from_batch for initial load and connect for incremental insertion. Keep DependencyGraph as reference until dependency audit and test-only isolation. Production integration is not yet complete.
+Sources: model_core/src/kernel/evidence/{interning.rs,numeric_graph.rs}; model_core/src/bin/bench_graph_compare.rs; model_core/scripts/bench_graph_compare.ps1.
+TECH-UEGDI-005: Arc<str> shared identities and u32 process-local NodeId; https://doc.rust-lang.org/std/sync/struct.Arc.html
+ALG-UEGDI-007: registration-order fast path; ALG-UEGDI-008: cached Kahn ranks with invalidation; ALG-UEGDI-009: opt-in batched rank recovery; ALG-UEGDI-010: private bulk construction followed by global Kahn validation.
+FN-UEGDI-017 set_rebuild_interval; FN-UEGDI-018 from_batch; MEM-UEGDI-009 rank_capacity_bytes.
+Independent test oracle: Warshall transitive closure, https://doi.org/10.1145/321105.321107. References not independently retrieved in this run.
+User-reported release tests at 72a407a: 17 passed, 0 failed, 34 filtered, 0.55s, exit 0, 15 warnings.
+Ordered benchmark at bf96c8a (build microseconds; TIMEOUT means whole process exceeded 120 seconds, not a measured build time):
+```csv
+shape,nodes,edges,string_build_us,numeric_build_us
+tree,1000,999,3584,762
+tree,10000,9999,56701,13245
+tree,100000,99999,788191,81178
+chain,1000,999,158158,899
+chain,10000,9999,19198218,6911
+chain,100000,99999,TIMEOUT,87636
+layered,1000,7943,6102757,2048
+layered,10000,79943,TIMEOUT,22190
+layered,100000,799943,TIMEOUT,237805
+```
+Shuffled registration at c6c2b12, 1000 nodes, build microseconds:
+```csv
+shape,interval0,interval64,interval256
+tree,1373,1919,1664
+chain,31005,33223,32096
+layered,769033,738859,718620
+```
+Bulk shuffled registration at 118c5c7, user-reported Windows GNU release:
+```csv
+shape,nodes,edges,build_us,impact_p50_us,impact_p95_us,order_p50_us,order_p95_us,payload_bytes,rss_before,rss_built,rss_after
+tree,1000,999,846,174,229,192,305,131996,11022336,12623872,13193216
+tree,10000,9999,7747,2371,2697,2844,3227,1319996,12644352,18305024,18436096
+tree,100000,99999,109878,39679,48959,49655,57861,13199996,30167040,60780544,71188480
+chain,1000,999,943,183,304,206,312,131996,10780672,12607488,12898304
+chain,10000,9999,7830,2852,4072,3517,4032,1319996,12632064,17825792,18370560
+chain,100000,99999,120706,42522,52220,66954,74620,13199996,30269440,64196608,74174464
+layered,1000,7943,2783,389,892,663,880,159772,10833920,13090816,13557760
+layered,10000,79943,25743,4088,5091,7094,7889,1599772,13848576,19525632,20152320
+layered,100000,799943,289493,60728,70264,112858,132347,15999772,41598976,81473536,91578368
+```
+Build times are single measurements; traversal uses 21 measured samples after warmup. Shuffled bulk vs shuffled incremental at 1K: 1.62x tree, 32.88x chain, 276.33x layered. Keep automatic recovery disabled by default: fixed intervals show mixed results. Bulk validation expected O(V+E) under average hash behavior and bounded identities. Logical payload excludes rank storage and allocator overhead; RSS is sampled process memory, not peak. Hardware/compiler details missing. No large shuffled incremental baseline, concurrent load, durable persistence, hard RAM limit or production SLA demonstrated.
+Next gate: dependency audit, isolate reference engine, numeric consistency validation and regression tests before phase 2.
