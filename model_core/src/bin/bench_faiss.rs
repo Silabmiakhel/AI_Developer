@@ -7,7 +7,10 @@
 #[path = "../faiss.rs"]
 mod faiss;
 
-use faiss::{deterministic_vectors, reference_exact_l2, FaissStore, IndexKind};
+use faiss::{FaissStore, IndexKind};
+#[path = "../faiss/validation.rs"]
+mod validation;
+use validation::{deterministic_vectors, reference_exact_l2};
 use std::ffi::c_void;
 use std::time::Instant;
 
@@ -143,7 +146,7 @@ fn main() {
     );
     md.push_str("Environment: Windows x86_64, Rust 1.100.1 (`--release`, `x86_64-pc-windows-gnu`), FAISS 1.8 (vendored via `faiss-sys` 0.7.0), real OpenBLAS 0.3.9.\n");
     md.push_str("Vectors: deterministic clustered f32, dim=64, 32 cluster centroids. Metric: squared L2. Queries: 40, top-k=10.\n");
-    md.push_str("Reference: independent pure-Rust brute-force exact L2 (`faiss::reference_exact_l2`). Peak RSS via Windows `GetProcessMemoryInfo` (cumulative process high-water mark).\n\n");
+    md.push_str("Reference: independent pure-Rust brute-force exact L2 (`validation::reference_exact_l2`). Peak RSS via Windows `GetProcessMemoryInfo` (cumulative process high-water mark).\n\n");
     md.push_str("| N | Index | Add/Build (ms) | Mean Query (ms) | Recall@10 | Max Rel. Dist. Error | Peak RSS (MB) |\n");
     md.push_str("|---:|---|---:|---:|---:|---:|---:|\n");
     for r in &rows {
