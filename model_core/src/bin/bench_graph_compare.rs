@@ -73,7 +73,7 @@ fn main() {
     }
     match engine.as_str() {
         "string"=> {
-            let mut g=graph::DependencyGraph::new(n,edges.len());
+            let mut g=graph::DependencyGraph::with_identity_budget(n,edges.len(),usize::MAX);
             for &(a,b) in &edges {g.connect(&names[a],&names[b]).unwrap();}
             measure!(g,g.identity_bytes());
         }
