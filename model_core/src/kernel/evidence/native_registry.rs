@@ -96,3 +96,42 @@ mod tests {
         }
     }
 }
+
+// TEST-UEGDI-027: exercise the actual shared engine with native identities.
+#[cfg(test)]
+mod graph_tests {
+    use super::*;
+    use super::super::numeric_graph::SharedGraph;
+    type Graph = SharedGraph<NativeRegistry>;
+
+    #[test]
+    fn native_batch_and_incremental_agree() {
+        let keys = [1, 1 + u32::MAX as u64, u64::MAX].map(|n| NonZeroU64::new(n).unwrap());
+        let [a,b,c] = keys;
+        let edges = [(b,c),(a,b),(a,b)];
+        let mut batch = Graph::build_batch(3,2,24,32,keys,edges,|k| k,|k| k,|k| k).unwrap();
+        let mut incremental = Graph::with_payload_budget(3,2,24,32);
+        for k in keys { incremental.register(&k).unwrap(); }
+        for (x,y) in edges { incremental.connect(&x,&y).unwrap(); }
+        for g in [&mut batch,&mut incremental] {
+            g.validate().unwrap();
+            assert_eq!(g.impact_order(&a).unwrap(), vec![a,b,c]);
+            assert_eq!(g.affected(&a), keys.into_iter().collect());
+            let report = g.memory_report().unwrap();
+            assert_eq!((report.nodes,report.edges,report.identity_bytes,report.edge_payload_bytes),(3,2,24,8));
+        }
+    }
+
+    #[test]
+    fn native_batch_rejects_invalid_graphs() {
+        let a = NonZeroU64::new(1).unwrap();
+        let b = NonZeroU64::new(u64::MAX).unwrap();
+        let c = NonZeroU64::new(2).unwrap();
+        let build = |edges: [(NonZeroU64,NonZeroU64);2], budget| {
+            Graph::build_batch(2,2,16,budget,[a,b],edges,|k| k,|k| k,|k| k)
+        };
+        assert_eq!(build([(a,b),(b,a)],24).err(),Some("cycle"));
+        assert_eq!(build([(a,b),(b,c)],24).err(),Some("unknown dependent"));
+        assert_eq!(build([(a,b),(a,b)],19).err(),Some("payload budget"));
+    }
+}
