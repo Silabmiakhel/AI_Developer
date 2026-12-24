@@ -8,6 +8,7 @@ mod embedding;
 mod faiss;
 mod fast_aq_semantic;
 mod fast_aq_index;
+mod fast_aq_snapshot;
 mod fast_aq_exact;
 mod output_validation;
 mod http;
@@ -176,7 +177,8 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
     match (method, path) {
         ("GET", "/fast-aq/index-status") => {
             let (exact_entries, exact_hits, exact_misses) = fast_aq_exact::stats();
-            ("200 OK".into(), ct, format!("{{\"ok\":true,\"resident_vectors\":{},\"index_type\":\"IndexFlatL2\",\"refresh_seconds\":30,\"exact_entries\":{},\"exact_hits\":{},\"exact_misses\":{},\"generation\":{},\"active_generation\":{},\"rebuilding\":{}}}", fast_aq_index::count(), exact_entries, exact_hits, exact_misses, fast_aq_index::generation(), fast_aq_index::active_generation().map(|v| v.to_string()).unwrap_or_else(|| "null".into()), fast_aq_index::rebuilding()))
+            let (snapshot_hits, snapshot_errors) = fast_aq_index::snapshot_stats();
+            ("200 OK".into(), ct, format!("{{\"ok\":true,\"resident_vectors\":{},\"index_type\":\"IndexFlatL2\",\"refresh_seconds\":30,\"exact_entries\":{},\"exact_hits\":{},\"exact_misses\":{},\"generation\":{},\"active_generation\":{},\"rebuilding\":{},\"snapshot_hits\":{},\"snapshot_errors\":{}}}", fast_aq_index::count(), exact_entries, exact_hits, exact_misses, fast_aq_index::generation(), fast_aq_index::active_generation().map(|v| v.to_string()).unwrap_or_else(|| "null".into()), fast_aq_index::rebuilding(), snapshot_hits, snapshot_errors))
         }
         ("GET", "/fast-aq/settings") => {
             match fast_aq_ratio(&db) {
