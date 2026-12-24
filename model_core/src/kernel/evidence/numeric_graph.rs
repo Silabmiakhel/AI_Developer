@@ -16,7 +16,7 @@ pub struct MemoryReport {
 }
 
 /// Prototype: register nodes explicitly before connecting them.
-pub type NumericGraph = SharedGraph<IdentityRegistry>;
+pub(super) type NumericGraph = SharedGraph<IdentityRegistry>;
 
 pub(super) struct SharedGraph<R: RegistryContract> {
     registry: R,
