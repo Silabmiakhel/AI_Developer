@@ -53,6 +53,26 @@ def index(request):
     page = request.GET.get('page', 'messages')
     if page not in PAGES:
         page = 'messages'
+    if page == 'fast-aq' and request.method == 'POST':
+        if not request.user.is_staff:
+            return JsonResponse({'ok': False, 'error': 'Staff access required'}, status=403)
+        log_id = request.POST.get('log_id')
+        if log_id:
+            try:
+                record = AnswerRecord.objects.get(pk=log_id)
+            except (AnswerRecord.DoesNotExist, ValidationError, ValueError):
+                return JsonResponse({'ok': False, 'error': 'Answer not found'}, status=404)
+            payload = {'question': record.question, 'answer': record.answer,
+                       'source_ids': record.source_resource_ids, 'language': 'und'}
+        else:
+            payload = {'question': request.POST.get('question', ''),
+                       'answer': request.POST.get('answer', ''),
+                       'language': request.POST.get('language', 'und'),
+                       'source_ids': request.POST.get('source_ids', '').split()}
+        response = _rust_kb_proxy('/fast-aq/drafts', 'POST', payload)
+        return render(request, 'index.html', {'active_page': page, 'page_title': PAGES[page],
+                      'fast_aq_saved': response.status_code == 201,
+                      'fast_aq_error': response.status_code != 201})
     if page == 'deputy':
         tabs = [('general', 'General'), ('teachers', 'Teachers'), ('learning', 'Learning'),
                 ('memory', 'Memory'), ('capabilities', 'Capabilities'),
