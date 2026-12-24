@@ -1,19 +1,11 @@
-#[cfg(test)]
-mod identity;
+pub mod identity;
 pub mod numeric_graph;
 pub mod interning;
 // Reference implementation for regression tests; standalone benchmarks import it directly.
 #[cfg(test)]
 mod graph;
-use blake2::{Blake2b512,Digest};
-pub fn identity(book:&str,chunk:&str,body:&str)->String {
-    let mut h=Blake2b512::new();
-    h.update(b"madar-evidence-v1");
-    for field in [book,chunk,body] {
-        h.update((field.len() as u64).to_be_bytes());
-        h.update(field.as_bytes());
-    }
-    format!("{:x}",h.finalize())
+pub fn identity(book: &str, chunk: &str, body: &str) -> String {
+    identity::EvidenceIdentity::derive(book, chunk, body).to_hex()
 }
 #[cfg(test)]
 mod tests {
