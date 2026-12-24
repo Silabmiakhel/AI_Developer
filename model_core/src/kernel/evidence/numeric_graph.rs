@@ -19,11 +19,27 @@ pub struct NumericGraph {
     reverse: Vec<HashSet<NodeId>>,
     edges: usize,
     edge_limit: usize,
+    payload_budget: usize,
 }
 
 impl NumericGraph {
     pub fn new(nodes: usize, edges: usize, bytes: usize) -> Self {
-        Self { registry: IdentityRegistry::new(nodes, bytes), reverse: Vec::new(), edges: 0, edge_limit: edges }
+        Self { registry: IdentityRegistry::new(nodes, bytes), reverse: Vec::new(), edges: 0, edge_limit: edges, payload_budget: usize::MAX }
+    }
+
+    pub fn with_payload_budget(nodes: usize, edges: usize, bytes: usize, payload_budget: usize) -> Self {
+        let mut graph = Self::new(nodes, edges, bytes);
+        graph.payload_budget = payload_budget;
+        graph
+    }
+
+    fn check_payload(&self, extra: usize) -> Result<(), &'static str> {
+        let (bytes, _, _) = self.registry.memory_counts();
+        let total = self.edges.checked_mul(std::mem::size_of::<NodeId>())
+            .and_then(|n| n.checked_add(bytes))
+            .and_then(|n| n.checked_add(extra)).ok_or("payload overflow")?;
+        if total > self.payload_budget { return Err("payload budget"); }
+        Ok(())
     }
 
     pub fn memory_report(&self) -> Result<MemoryReport, &'static str> {
@@ -46,6 +62,7 @@ impl NumericGraph {
 
     pub fn register(&mut self, name: &str) -> Result<(), &'static str> {
         if self.registry.lookup(name).is_some() { return Ok(()); }
+        self.check_payload(name.len())?;
         self.reverse.try_reserve(1).map_err(|_| "allocation")?;
         let id = self.registry.intern(name)?;
         debug_assert_eq!(id.index(), self.reverse.len());
@@ -113,6 +130,7 @@ impl NumericGraph {
         let b = self.registry.lookup(dependent).ok_or("unknown dependent")?;
         if self.reverse[a.index()].contains(&b) { return Ok(()); }
         if self.edges >= self.edge_limit { return Err("edge capacity"); }
+        self.check_payload(std::mem::size_of::<NodeId>())?;
         if self.reachable(b,a) { return Err("cycle"); }
         self.reverse[a.index()].try_reserve(1).map_err(|_| "allocation")?;
         self.reverse[a.index()].insert(b);
@@ -198,6 +216,21 @@ mod tests {
         assert!(report.registry_map_capacity >= 3);
         g.connect("a","bb").unwrap();
         assert_eq!(g.memory_report().unwrap(),report);
+    }
+
+    #[test]
+    fn combined_payload_budget_is_atomic() {
+        let mut g = NumericGraph::with_payload_budget(5, 5, 100, 7);
+        g.register("a").unwrap();
+        g.register("bb").unwrap();
+        g.connect("a","bb").unwrap();
+        let before = g.memory_report().unwrap();
+        assert_eq!(g.register("c"), Err("payload budget"));
+        assert_eq!(g.connect("bb","a"), Err("payload budget"));
+        g.connect("a","bb").unwrap();
+        g.register("a").unwrap();
+        assert_eq!(g.memory_report().unwrap(), before);
+        assert!(g.affected("c").is_empty());
     }
 
     #[test]
