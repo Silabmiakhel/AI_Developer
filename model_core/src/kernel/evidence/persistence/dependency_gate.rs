@@ -99,7 +99,7 @@ mod tests {
     #[ignore]
     fn benchmark_dependency_gate() {
         use std::time::Instant;
-        println!("nodes,mode,build_median_us,validate_median_us,identity_bytes,edge_payload_bytes,kind_capacity");
+        println!("nodes,mode,ready_median_us,revalidate_median_us,identity_bytes,edge_payload_bytes,kind_capacity");
         for n in [1000usize, 10000, 100000] {
             let records: Vec<_> = (1..=n as u64).map(|i| (id(i), NodeKind::Skill)).collect();
             let relations: Vec<_> = (1..n as u64).rev()
@@ -119,6 +119,7 @@ mod tests {
                     } else {
                         DependencyGate::from_batch(n,n-1,n*20,n*24,&records,&relations).unwrap()
                     };
+                    if mode == 0 { gate.validate().unwrap(); }
                     let build = start.elapsed().as_micros();
                     let start = Instant::now();
                     gate.validate().unwrap();
