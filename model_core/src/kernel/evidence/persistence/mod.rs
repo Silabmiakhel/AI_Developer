@@ -11,3 +11,5 @@ pub mod compatibility;
 pub mod id_adapter;
 
 pub mod dependency_gate;
+
+mod dense_kind_store;
