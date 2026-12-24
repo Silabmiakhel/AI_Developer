@@ -56,6 +56,15 @@ def index(request):
     if page == 'fast-aq' and request.method == 'POST':
         if not request.user.is_staff:
             return JsonResponse({'ok': False, 'error': 'Staff access required'}, status=403)
+        if request.POST.get('action') == 'settings':
+            try:
+                ratio = int(request.POST.get('ratio', ''))
+            except ValueError:
+                return _fast_aq_page(request, error=True)
+            response = _rust_kb_proxy('/fast-aq/settings', 'POST', {
+                'ratio': ratio, 'token': os.environ.get('MADAR_FAST_AQ_ADMIN_TOKEN', ''),
+            })
+            return _fast_aq_page(request, error=response.status_code != 200)
         if request.POST.get('action') == 'approve':
             response = _rust_kb_proxy('/fast-aq/approve', 'POST', {
                 'id': request.POST.get('entry_id', ''),
@@ -465,6 +474,11 @@ def _fast_aq_page(request, saved=False, error=False, duplicate=False):
     context = {'active_page': 'fast-aq', 'page_title': PAGES['fast-aq'],
                'core_url': CORE_URL, 'fast_aq_saved': saved, 'fast_aq_error': error, 'fast_aq_duplicate': duplicate}
     if request.user.is_staff:
+        settings_response = _rust_kb_proxy('/fast-aq/settings')
+        settings_data = json.loads(settings_response.content)
+        context['fast_aq_settings_ready'] = settings_response.status_code == 200 and settings_data.get('ok', False)
+        context['fast_aq_ratio'] = settings_data.get('ratio')
+        context['fast_aq_kb_ratio'] = settings_data.get('kb_ratio')
         response = _rust_kb_proxy('/fast-aq/entries')
         data = json.loads(response.content)
         context['fast_aq_list_ready'] = response.status_code == 200 and data.get('ok', False)
