@@ -103,12 +103,15 @@ def index(request):
         tab = request.GET.get('tab', 'general')
         if tab not in dict(tabs):
             tab = 'general'
+        kernel_response = _rust_kb_proxy('/kernel/status')
+        kernel_status = json.loads(kernel_response.content) if kernel_response.status_code == 200 else {}
         response = _rust_kb_proxy('/deputy/settings')
         data = json.loads(response.content)
         return render(request, 'index.html', {
             'active_page': page, 'page_title': PAGES[page], 'core_url': CORE_URL,
             'deputy_tabs': tabs, 'deputy_tab': tab,
             'deputy_settings': data.get('settings', {}),
+            'kernel_status': kernel_status,
             'deputy_ready': response.status_code == 200 and data.get('ok', False),
         })
     kb_settings = KnowledgeBaseSettings.get_current()
