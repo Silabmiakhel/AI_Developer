@@ -22,6 +22,7 @@ PAGES = {
     'messages': 'Messages',
     'knowledge-base': 'Knowledge Base',
     'fast-aq': 'Fast A&Q',
+    'fast-knowledge': 'Fast Knowledge',
     'aq-log': 'A&Q Log',
     'bot-panel': 'Bot Panel',
     'model-panel': 'Model Panel',
