@@ -3,7 +3,6 @@
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -235,25 +234,4 @@ pub fn to_json(doc: &ExtractedDoc) -> String {
         pages.join(","),
         headings.join(",")
     )
-}
-
-/// Extract a chapter label active at a given page.
-pub fn chapter_at(headings: &[Heading], page: u32) -> Option<String> {
-    headings.iter()
-        .filter(|h| h.level == 1 && h.page <= page)
-        .last()
-        .map(|h| h.text.clone())
-}
-
-/// Extract a section heading active at a given page.
-pub fn heading_at(headings: &[Heading], page: u32) -> Option<String> {
-    headings.iter()
-        .filter(|h| h.level >= 2 && h.page <= page)
-        .last()
-        .map(|h| h.text.clone())
-}
-
-/// Map of page number -> page text (utility for chunking).
-pub fn page_map(doc: &ExtractedDoc) -> BTreeMap<u32, String> {
-    doc.pages.iter().map(|p| (p.number, p.text.clone())).collect()
 }
