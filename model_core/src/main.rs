@@ -137,7 +137,14 @@ fn main() {
             call_llama_embeddings(&addr, model_path, texts)
         })
     };
-    kb.start_workers(embedder);
+    kb.start_workers(Arc::clone(&embedder));
+    if std::env::var("MADAR_FAST_AQ_SEMANTIC").ok().as_deref() == Some("1") {
+        if let (Ok(model), Ok(version)) = (std::env::var("MADAR_FAST_AQ_EMBEDDING_MODEL"), std::env::var("MADAR_FAST_AQ_EMBEDDING_VERSION")) {
+            if Path::new(&model).is_file() && !version.trim().is_empty() {
+                fast_aq_index::start_worker(Arc::clone(&db), model, version, Arc::clone(&embedder));
+            }
+        }
+    }
 
     let listener = TcpListener::bind(&bind).unwrap_or_else(|e| panic!("bind {} failed: {}", bind, e));
     eprintln!("madar-model-core listening on http://{} (Rust model + vectorization boundary)", bind);
@@ -178,7 +185,8 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
         ("GET", "/fast-aq/index-status") => {
             let (exact_entries, exact_hits, exact_misses) = fast_aq_exact::stats();
             let (snapshot_hits, snapshot_errors) = fast_aq_index::snapshot_stats();
-            ("200 OK".into(), ct, format!("{{\"ok\":true,\"resident_vectors\":{},\"index_type\":\"IndexFlatL2\",\"refresh_seconds\":30,\"exact_entries\":{},\"exact_hits\":{},\"exact_misses\":{},\"generation\":{},\"active_generation\":{},\"rebuilding\":{},\"snapshot_hits\":{},\"snapshot_errors\":{}}}", fast_aq_index::count(), exact_entries, exact_hits, exact_misses, fast_aq_index::generation(), fast_aq_index::active_generation().map(|v| v.to_string()).unwrap_or_else(|| "null".into()), fast_aq_index::rebuilding(), snapshot_hits, snapshot_errors))
+            let (worker_started, worker_runs, worker_errors) = fast_aq_index::worker_stats();
+            ("200 OK".into(), ct, format!("{{\"ok\":true,\"resident_vectors\":{},\"index_type\":\"IndexFlatL2\",\"refresh_seconds\":30,\"exact_entries\":{},\"exact_hits\":{},\"exact_misses\":{},\"generation\":{},\"active_generation\":{},\"rebuilding\":{},\"snapshot_hits\":{},\"snapshot_errors\":{},\"worker_started\":{},\"worker_runs\":{},\"worker_errors\":{}}}", fast_aq_index::count(), exact_entries, exact_hits, exact_misses, fast_aq_index::generation(), fast_aq_index::active_generation().map(|v| v.to_string()).unwrap_or_else(|| "null".into()), fast_aq_index::rebuilding(), snapshot_hits, snapshot_errors, worker_started, worker_runs, worker_errors))
         }
         ("GET", "/fast-aq/settings") => {
             match fast_aq_ratio(&db) {
