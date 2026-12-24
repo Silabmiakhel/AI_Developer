@@ -240,6 +240,11 @@ impl Mysql {
         self.pool.get_conn().map_err(|e| e.to_string())
     }
 
+    pub fn list_fast_aq(&self) -> Result<Vec<(String, String, String, String, String, String)>, String> {
+        self.conn()?.query("SELECT id, question, answer, language, status, CAST(created_at AS CHAR) FROM fast_aq_entries ORDER BY created_at DESC, id DESC LIMIT 200")
+            .map_err(|e| e.to_string())
+    }
+
     pub fn insert_fast_aq_draft(&self, question: &str, answer: &str, language: &str, evidence: &str) -> Result<String, String> {
         let id = simple_uuid();
         self.conn()?.exec_drop(
