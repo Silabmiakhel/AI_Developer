@@ -4,6 +4,9 @@ use std::{collections::HashMap, sync::Arc};
 pub struct NodeId(u32);
 
 impl NodeId {
+    pub(super) fn from_index(index: usize) -> Result<Self, &'static str> {
+        u32::try_from(index).map(Self).map_err(|_| "id capacity")
+    }
     pub(super) fn index(self) -> usize { self.0 as usize }
 }
 
