@@ -70,7 +70,7 @@ def index(request):
                        'language': request.POST.get('language', 'und'),
                        'source_ids': request.POST.get('source_ids', '').split()}
         response = _rust_kb_proxy('/fast-aq/drafts', 'POST', payload)
-        return _fast_aq_page(request, saved=response.status_code == 201, error=response.status_code != 201)
+        return _fast_aq_page(request, saved=response.status_code == 201, error=response.status_code not in (201, 409), duplicate=response.status_code == 409)
     if page == 'fast-aq':
         return _fast_aq_page(request)
     if page == 'deputy':
@@ -454,9 +454,9 @@ def _rust_kb_proxy(path, method='GET', payload=None):
         return JsonResponse({'ok': False, 'error': f'Rust core unavailable: {e}'}, status=503)
 
 
-def _fast_aq_page(request, saved=False, error=False):
+def _fast_aq_page(request, saved=False, error=False, duplicate=False):
     context = {'active_page': 'fast-aq', 'page_title': PAGES['fast-aq'],
-               'core_url': CORE_URL, 'fast_aq_saved': saved, 'fast_aq_error': error}
+               'core_url': CORE_URL, 'fast_aq_saved': saved, 'fast_aq_error': error, 'fast_aq_duplicate': duplicate}
     if request.user.is_staff:
         response = _rust_kb_proxy('/fast-aq/entries')
         data = json.loads(response.content)
