@@ -55,6 +55,20 @@ pub fn db_config_from_env() -> Result<String, String> {
 }
 
 pub const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS fast_aq_entries (
+    id CHAR(36) NOT NULL PRIMARY KEY,
+    question TEXT NOT NULL,
+    answer LONGTEXT NOT NULL,
+    language VARCHAR(16) NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'draft',
+    evidence_json JSON NOT NULL,
+    approved_by VARCHAR(255) NULL,
+    approved_at TIMESTAMP NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_fast_aq_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS knowledge_settings (
     `key` VARCHAR(128) NOT NULL PRIMARY KEY,
     `value` TEXT NOT NULL,
