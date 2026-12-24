@@ -70,9 +70,9 @@ def index(request):
                        'language': request.POST.get('language', 'und'),
                        'source_ids': request.POST.get('source_ids', '').split()}
         response = _rust_kb_proxy('/fast-aq/drafts', 'POST', payload)
-        return render(request, 'index.html', {'active_page': page, 'page_title': PAGES[page],
-                      'fast_aq_saved': response.status_code == 201,
-                      'fast_aq_error': response.status_code != 201})
+        return _fast_aq_page(request, saved=response.status_code == 201, error=response.status_code != 201)
+    if page == 'fast-aq':
+        return _fast_aq_page(request)
     if page == 'deputy':
         tabs = [('general', 'General'), ('teachers', 'Teachers'), ('learning', 'Learning'),
                 ('memory', 'Memory'), ('capabilities', 'Capabilities'),
@@ -452,3 +452,14 @@ def _rust_kb_proxy(path, method='GET', payload=None):
         return JsonResponse(data, status=e.code)
     except Exception as e:
         return JsonResponse({'ok': False, 'error': f'Rust core unavailable: {e}'}, status=503)
+
+
+def _fast_aq_page(request, saved=False, error=False):
+    context = {'active_page': 'fast-aq', 'page_title': PAGES['fast-aq'],
+               'core_url': CORE_URL, 'fast_aq_saved': saved, 'fast_aq_error': error}
+    if request.user.is_staff:
+        response = _rust_kb_proxy('/fast-aq/entries')
+        data = json.loads(response.content)
+        context['fast_aq_list_ready'] = response.status_code == 200 and data.get('ok', False)
+        context['fast_aq_entries'] = data.get('entries', []) if context['fast_aq_list_ready'] else []
+    return render(request, 'index.html', context)
