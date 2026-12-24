@@ -308,6 +308,14 @@ impl<R: RegistryContract> SharedGraph<R> {
     pub fn connect(&mut self, prerequisite: &R::Key, dependent: &R::Key) -> Result<(), &'static str> {
         let a = self.registry.lookup(prerequisite).ok_or("unknown prerequisite")?;
         let b = self.registry.lookup(dependent).ok_or("unknown dependent")?;
+        self.connect_resolved(a, b)
+    }
+
+    /// FN-UEGDI-047: reuse graph-local IDs resolved by the caller from this graph.
+    /// Bounds are checked; callers must not mix IDs from different graphs.
+    pub(super) fn connect_resolved(&mut self, a: NodeId, b: NodeId) -> Result<(), &'static str> {
+        if a.index() >= self.reverse.len() { return Err("unknown prerequisite"); }
+        if b.index() >= self.reverse.len() { return Err("unknown dependent"); }
         if self.reverse[a.index()].contains(&b) { return Ok(()); }
         if self.edges >= self.edge_limit { return Err("edge capacity"); }
         self.check_payload(std::mem::size_of::<NodeId>())?;
@@ -682,6 +690,30 @@ mod dense_access_tests {
         graph.rebuild_topological_order().unwrap();
         assert_eq!(graph.dense_id("a").unwrap().index(), 0);
         assert_eq!(graph.dense_id("b").unwrap().index(), 1);
+        graph.validate().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod resolved_access_tests {
+    use super::*;
+
+    #[test]
+    fn resolved_connection_checks_bounds_and_preserves_cycle_policy() {
+        let mut graph = NumericGraph::with_payload_budget(3, 3, 3, 15);
+        for key in ["a", "b", "c"] { graph.register(key).unwrap(); }
+        let a = graph.dense_id("a").unwrap();
+        let b = graph.dense_id("b").unwrap();
+        let c = graph.dense_id("c").unwrap();
+        let missing = NodeId::from_index(3).unwrap();
+        assert_eq!(graph.connect_resolved(missing, b), Err("unknown prerequisite"));
+        assert_eq!(graph.connect_resolved(a, missing), Err("unknown dependent"));
+        assert_eq!(graph.connect_resolved(a, a), Err("cycle"));
+        graph.connect_resolved(a, b).unwrap();
+        graph.connect("b", "c").unwrap();
+        graph.connect_resolved(a, b).unwrap();
+        assert_eq!(graph.connect_resolved(c, a), Err("cycle"));
+        assert_eq!(graph.memory_report().unwrap().edges, 2);
         graph.validate().unwrap();
     }
 }
