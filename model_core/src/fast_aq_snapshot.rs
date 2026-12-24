@@ -24,7 +24,10 @@ fn files(dir: &Path) -> [PathBuf;4] {
     ["data.index","data.dim","data.kind","data.ids"].map(|n| dir.join(n))
 }
 pub fn load(key: &str, questions: &[String]) -> Option<FaissStore> {
-    let dir = root().join(key);
+    load_from(&root(), key, questions)
+}
+pub fn load_from(root: &Path, key: &str, questions: &[String]) -> Option<FaissStore> {
+    let dir = root.join(key);
     let manifest = fs::read_to_string(dir.join("checksums")).ok()?;
     let actual = files(&dir).iter().map(|p| digest(p)).collect::<Option<Vec<_>>>()?.join("\n");
     if manifest != actual { return None; }
@@ -38,9 +41,12 @@ pub fn load(key: &str, questions: &[String]) -> Option<FaissStore> {
     Some(index)
 }
 pub fn save(key: &str, index: &FaissStore) -> Result<(), String> {
-    let root = root(); fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    save_to(&root(), key, index)
+}
+pub fn save_to(root: &Path, key: &str, index: &FaissStore) -> Result<(), String> {
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let target = root.join(key);
-    let tmp = root.join(format!(".tmp-{}", crate::mysql::simple_uuid()));
+    let tmp = root.join(format!(".tmp-{}", format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos())));
     fs::create_dir(&tmp).map_err(|e| e.to_string())?;
     let result = (|| {
         let path = tmp.join("data.index");
