@@ -24,12 +24,12 @@ impl NumericGraph {
     }
 
     fn reachable(&self, start: NodeId, target: NodeId) -> bool {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::from([start]);
         let mut stack = vec![start];
         while let Some(n) = stack.pop() {
             if n == target { return true; }
-            if seen.insert(n) {
-                stack.extend(self.reverse[n.index()].iter().copied());
+            for &child in &self.reverse[n.index()] {
+                if seen.insert(child) { stack.push(child); }
             }
         }
         false
@@ -132,6 +132,23 @@ mod tests {
         g.register("isolated").unwrap();
         assert_eq!(g.impact_order("isolated").unwrap(), vec!["isolated".to_owned()]);
         assert!(g.affected("missing").is_empty());
+    }
+
+    #[test]
+    fn converging_paths_cycle_rejection() {
+        let mut g = NumericGraph::new(64, 1024, 4096);
+        for n in 0..64 { g.register(&n.to_string()).unwrap(); }
+        for layer in 0..7 {
+            for a in layer*8..layer*8+8 {
+                for b in (layer+1)*8..(layer+2)*8 {
+                    g.connect(&a.to_string(), &b.to_string()).unwrap();
+                }
+            }
+        }
+        assert_eq!(g.edges,448);
+        assert_eq!(g.connect("63","0"),Err("cycle"));
+        assert_eq!(g.edges,448);
+        assert_eq!(g.affected("0").len(),57);
     }
 
     #[test]
