@@ -47,10 +47,7 @@ impl NumericGraph {
             if graph.reverse[a.index()].contains(&b) { continue; }
             if graph.edges >= graph.edge_limit { return Err("edge capacity"); }
             graph.check_payload(std::mem::size_of::<NodeId>())?;
-            graph.reverse[a.index()].try_reserve(1).map_err(|_| "allocation")?;
-            graph.reverse[a.index()].insert(b);
-            graph.edges += 1;
-            if a.index() >= b.index() { graph.registration_order_valid = false; }
+            graph.insert_checked_edge(a, b)?;
         }
         graph.rebuild_topological_order()?;
         Ok(graph)
@@ -254,6 +251,16 @@ impl NumericGraph {
         Ok(())
     }
 
+    // Shared mutation path. Callers must check endpoints, duplicates, capacity,
+    // payload and cycle policy before insertion (batch validates before return).
+    fn insert_checked_edge(&mut self, a: NodeId, b: NodeId) -> Result<(), &'static str> {
+        self.reverse[a.index()].try_reserve(1).map_err(|_| "allocation")?;
+        self.reverse[a.index()].insert(b);
+        self.edges += 1;
+        if a.index() >= b.index() { self.registration_order_valid = false; }
+        Ok(())
+    }
+
     pub fn connect(&mut self, prerequisite: &str, dependent: &str) -> Result<(), &'static str> {
         let a = self.registry.lookup(prerequisite).ok_or("unknown prerequisite")?;
         let b = self.registry.lookup(dependent).ok_or("unknown dependent")?;
@@ -267,10 +274,7 @@ impl NumericGraph {
             && !self.reverse[b.index()].is_empty() && self.reachable(b,a) {
             return Err("cycle");
         }
-        self.reverse[a.index()].try_reserve(1).map_err(|_| "allocation")?;
-        self.reverse[a.index()].insert(b);
-        self.edges += 1;
-        if !forward { self.registration_order_valid = false; }
+        self.insert_checked_edge(a, b)?;
         if !ranked_forward { self.ranks = None; }
         if !self.registration_order_valid && self.ranks.is_none() && self.rebuild_interval > 0 {
             self.slow_insertions = self.slow_insertions.saturating_add(1);
