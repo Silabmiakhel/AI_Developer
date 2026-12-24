@@ -41,10 +41,6 @@ impl Json {
         self.as_f64().map(|n| n as u64)
     }
 
-    pub fn as_i64(&self) -> Option<i64> {
-        self.as_f64().map(|n| n as i64)
-    }
-
     pub fn as_array(&self) -> Option<&Vec<Json>> {
         match self { Json::Arr(a) => Some(a), _ => None }
     }
@@ -55,10 +51,6 @@ impl Json {
 
     pub fn get_u64(&self, key: &str) -> Option<u64> {
         self.get(key).and_then(|v| v.as_u64())
-    }
-
-    pub fn get_i64(&self, key: &str) -> Option<i64> {
-        self.get(key).and_then(|v| v.as_i64())
     }
 
     pub fn get_bool(&self, key: &str) -> Option<bool> {
@@ -248,17 +240,8 @@ pub fn json_opt_i64(n: &Option<i64>) -> String {
     }
 }
 
-pub fn format_f64_array(nums: &[f64]) -> String {
-    let items: Vec<String> = nums.iter().map(|n| format!("{}", n)).collect();
-    format!("[{}]", items.join(","))
-}
-
 pub fn format_f32_array(nums: &[f32]) -> String {
     let items: Vec<String> = nums.iter().map(|n| format!("{}", n)).collect();
     format!("[{}]", items.join(","))
 }
 
-pub fn format_str_array(items: &[String]) -> String {
-    let parts: Vec<String> = items.iter().map(|s| json_string(s)).collect();
-    format!("[{}]", parts.join(","))
-}
