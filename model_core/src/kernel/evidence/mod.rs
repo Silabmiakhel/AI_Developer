@@ -1,3 +1,4 @@
+mod registry_contract;
 // Persistence contracts remain test-only until database integration.
 #[cfg(test)]
 mod persistence;
