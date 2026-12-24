@@ -193,7 +193,8 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
             let sources = root.get_array("source_ids").map(|items| items.iter().filter_map(|v| v.as_str()).map(json_string).collect::<Vec<_>>().join(",")).unwrap_or_default();
             let evidence = format!("[{}]", sources);
             match db.insert_fast_aq_draft(question, answer, language, &evidence) {
-                Ok(id) => ("201 Created".into(), ct, format!("{{\"ok\":true,\"id\":{},\"status\":\"draft\"}}", json_string(&id))),
+                Ok(Some(id)) => ("201 Created".into(), ct, format!("{{\"ok\":true,\"id\":{},\"status\":\"draft\"}}", json_string(&id))),
+                Ok(None) => err_json("409 Conflict", "Question and answer already exist"),
                 Err(_) => err_json("500 Internal Server Error", "Could not save draft"),
             }
         }
