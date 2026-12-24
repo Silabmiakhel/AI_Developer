@@ -20,11 +20,12 @@ pub struct NumericGraph {
     edges: usize,
     edge_limit: usize,
     payload_budget: usize,
+    registration_order_valid: bool,
 }
 
 impl NumericGraph {
     pub fn new(nodes: usize, edges: usize, bytes: usize) -> Self {
-        Self { registry: IdentityRegistry::new(nodes, bytes), reverse: Vec::new(), edges: 0, edge_limit: edges, payload_budget: usize::MAX }
+        Self { registry: IdentityRegistry::new(nodes, bytes), reverse: Vec::new(), edges: 0, edge_limit: edges, payload_budget: usize::MAX, registration_order_valid: true }
     }
 
     pub fn with_payload_budget(nodes: usize, edges: usize, bytes: usize, payload_budget: usize) -> Self {
@@ -131,10 +132,16 @@ impl NumericGraph {
         if self.reverse[a.index()].contains(&b) { return Ok(()); }
         if self.edges >= self.edge_limit { return Err("edge capacity"); }
         self.check_payload(std::mem::size_of::<NodeId>())?;
-        if self.reachable(b,a) { return Err("cycle"); }
+        if a == b { return Err("cycle"); }
+        let forward = a.index() < b.index();
+        if !(self.registration_order_valid && forward)
+            && !self.reverse[b.index()].is_empty() && self.reachable(b,a) {
+            return Err("cycle");
+        }
         self.reverse[a.index()].try_reserve(1).map_err(|_| "allocation")?;
         self.reverse[a.index()].insert(b);
         self.edges += 1;
+        if !forward { self.registration_order_valid = false; }
         Ok(())
     }
 }
@@ -231,6 +238,25 @@ mod tests {
         g.register("a").unwrap();
         assert_eq!(g.memory_report().unwrap(), before);
         assert!(g.affected("c").is_empty());
+    }
+
+    #[test]
+    fn registration_order_fast_path_and_fallback() {
+        let mut g = NumericGraph::new(10000, 10000, 100000);
+        for n in 0..10000 { g.register(&n.to_string()).unwrap(); }
+        for n in (1..10000).rev() {
+            g.connect(&(n-1).to_string(), &n.to_string()).unwrap();
+        }
+        assert!(g.registration_order_valid);
+        assert_eq!(g.connect("9999","0"),Err("cycle"));
+        assert!(g.registration_order_valid);
+        let mut h = NumericGraph::new(3,3,10);
+        for n in ["a","b","c"] { h.register(n).unwrap(); }
+        h.connect("c","a").unwrap();
+        assert!(!h.registration_order_valid);
+        h.connect("a","b").unwrap();
+        assert_eq!(h.connect("b","c"),Err("cycle"));
+        assert_eq!(h.edges,2);
     }
 
     #[test]
