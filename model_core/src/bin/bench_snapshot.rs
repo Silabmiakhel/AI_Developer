@@ -1,5 +1,5 @@
-#[path="../faiss.rs"] mod faiss;
-#[path="../fast_aq_snapshot.rs"] mod fast_aq_snapshot;
+use madar_model_core::faiss;
+use madar_model_core::fast_aq_snapshot;
 use faiss::FaissStore;
 #[path = "../faiss/validation.rs"]
 mod validation;
