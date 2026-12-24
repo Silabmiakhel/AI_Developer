@@ -6,11 +6,21 @@ pub struct DependencyGraph {
     limit: usize,
     edges: usize,
     edge_limit: usize,
+    identity_bytes: usize,
+    identity_budget: usize,
 }
 
 impl DependencyGraph {
     pub fn new(node_limit: usize, edge_limit: usize) -> Self {
-        Self { reverse: HashMap::new(), limit: node_limit, edges: 0, edge_limit }
+        Self::with_identity_budget(node_limit, edge_limit, usize::MAX)
+    }
+
+    pub fn with_identity_budget(node_limit: usize, edge_limit: usize, identity_budget: usize) -> Self {
+        Self { reverse: HashMap::new(), limit: node_limit, edges: 0, edge_limit, identity_bytes: 0, identity_budget }
+    }
+
+    pub fn identity_bytes(&self) -> usize {
+        self.identity_bytes
     }
 
     pub fn affected(&self, root: &str) -> HashSet<String> {
@@ -61,14 +71,18 @@ impl DependencyGraph {
         let mut degree: HashMap<&str, usize> =
             self.reverse.keys().map(|n| (n.as_str(), 0)).collect();
         let mut edges = 0usize;
+        let mut bytes = 0usize;
         for (node, children) in &self.reverse {
             if node.is_empty() || node.len() > 128 { return Err("invalid identity"); }
+            bytes = bytes.checked_add(node.len()).ok_or("byte overflow")?;
             for child in children {
+                bytes = bytes.checked_add(child.len()).ok_or("byte overflow")?;
                 let d = degree.get_mut(child.as_str()).ok_or("missing endpoint")?;
                 *d = d.checked_add(1).ok_or("degree overflow")?;
                 edges = edges.checked_add(1).ok_or("edge overflow")?;
             }
         }
+        if bytes != self.identity_bytes || bytes > self.identity_budget { return Err("identity byte mismatch"); }
         if edges != self.edges { return Err("edge count mismatch"); }
         let mut queue: VecDeque<&str> = degree.iter()
             .filter_map(|(&n, &d)| (d == 0).then_some(n)).collect();
@@ -95,10 +109,16 @@ impl DependencyGraph {
         if added > self.limit.saturating_sub(self.reverse.len()) || self.edges >= self.edge_limit {
             return Err("graph capacity");
         }
+        let extra = dependent.len()
+            + if self.reverse.contains_key(prerequisite) { 0 } else { prerequisite.len() }
+            + if self.reverse.contains_key(dependent) { 0 } else { dependent.len() };
+        let bytes = self.identity_bytes.checked_add(extra).ok_or("byte overflow")?;
+        if bytes > self.identity_budget { return Err("identity budget"); }
         if self.affected(dependent).contains(prerequisite) { return Err("cycle"); }
         self.reverse.entry(dependent.to_owned()).or_default();
         self.reverse.entry(prerequisite.to_owned()).or_default().insert(dependent.to_owned());
         self.edges += 1;
+        self.identity_bytes = bytes;
         Ok(())
     }
 }
@@ -175,9 +195,25 @@ mod tests {
         g.validate().unwrap();
         g.reverse.get_mut("b").unwrap().insert("a".into());
         g.edges += 1;
+        g.identity_bytes += 1;
         assert_eq!(g.validate(), Err("cycle"));
         g.reverse.get_mut("b").unwrap().clear();
+        g.identity_bytes -= 1;
         assert_eq!(g.validate(), Err("edge count mismatch"));
+    }
+
+    #[test]
+    fn identity_budget_is_atomic() {
+        let mut g = DependencyGraph::with_identity_budget(10, 10, 5);
+        g.connect("a","b").unwrap();
+        assert_eq!(g.identity_bytes(), 3);
+        g.connect("a","b").unwrap();
+        assert_eq!(g.identity_bytes(), 3);
+        assert_eq!(g.connect("b","cc"), Err("identity budget"));
+        assert!(g.affected("cc").is_empty());
+        g.connect("b","c").unwrap();
+        assert_eq!(g.identity_bytes(), 5);
+        g.validate().unwrap();
     }
 
     #[test]
