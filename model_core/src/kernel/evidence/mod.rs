@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod csr_memory_benchmark;
+#[cfg(test)]
 mod csr_benchmark;
 #[cfg(test)]
 mod csr_validation;
