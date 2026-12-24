@@ -1,5 +1,5 @@
-#[path="../faiss.rs"] mod faiss;
-#[path="../json.rs"] mod json;
+use madar_model_core::faiss;
+use madar_model_core::json;
 use arc_swap::ArcSwap;
 use faiss::FaissStore;
 use std::{sync::{Arc,Barrier},thread,time::{Instant,Duration},net::{TcpStream,SocketAddr},io::{Read,Write}};
