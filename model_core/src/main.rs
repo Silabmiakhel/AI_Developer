@@ -1,6 +1,7 @@
 ﻿//! MADAR Rust model core: all model, document processing and vectorization logic.
 //! Django only proxies HTTP and renders the UI.
 
+mod kernel;
 mod chunking;
 mod document;
 mod deputy;
@@ -200,6 +201,7 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
                 _ => err_json("400 Bad Request", "Unknown action"),
             }
         }
+        ("GET", "/kernel/status") => ("200 OK".into(), ct, kernel::status_json()),
         ("GET", "/fast-aq/index-status") => {
             let (exact_entries, exact_hits, exact_misses) = fast_aq_exact::stats();
             let (snapshot_hits, snapshot_errors) = fast_aq_index::snapshot_stats();
@@ -418,7 +420,9 @@ fn route_chat(method: &str, _path: &str, body: &str, state: &Arc<Mutex<AppState>
 
     // Fast A&Q is checked before retrieval. Never use drafts or caller-supplied evidence.
     let ratio = fast_aq_ratio(&db).unwrap_or(0);
-    let fast_candidate = if ratio > 0 && grounded && req.get("sources").is_none() && req.get("context").is_none() {
+    let route = kernel::select(kernel::RequestPolicy { grounded, external_evidence: req.get("sources").is_some() || req.get("context").is_some(), candidate_enabled: ratio > 0 });
+    if route == kernel::Route::Reject { return err_json("400 Bad Request", "Only internally grounded requests are permitted"); }
+    let fast_candidate = if route == kernel::Route::ReviewedCandidate {
         fast_aq_exact::lookup(&db, &message).unwrap_or(None).or_else(|| semantic_fast_aq(&message, &db, state))
     } else { None };
 
