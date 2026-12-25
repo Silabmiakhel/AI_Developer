@@ -407,7 +407,8 @@
       cb.type = 'checkbox';
       cb.className = 'kb-active-toggle';
       cb.dataset.id = r.id;
-      cb.checked = Boolean(r.is_active);
+      cb.checked = r.is_active === true;
+      cb.disabled = typeof r.is_active !== 'boolean';
       activeTd.appendChild(cb);
       tr.appendChild(activeTd);
       const act = cell(''); act.className = 'kb-actions';
@@ -534,11 +535,17 @@
     kbResourcesBody.addEventListener('change', async (e) => {
       const cb = e.target.closest('.kb-active-toggle');
       if (!cb) return;
+      const requested = cb.checked;
+      cb.disabled = true;
       try {
-        await postJSON(`/api/kb/resources/${cb.dataset.id}/update/`, { is_active: cb.checked });
-        await refreshResources();
+        await postJSON(`/api/kb/resources/${cb.dataset.id}/update/`, { is_active: requested });
+        if (kbUploadNote) kbUploadNote.textContent = requested ? 'Resource activated.' : 'Resource deactivated.';
       } catch (err) {
+        cb.checked = !requested;
         if (kbUploadNote) kbUploadNote.textContent = 'Toggle error: ' + (err.message || err);
+      } finally {
+        cb.disabled = false;
+        await refreshResources();
       }
     });
 

@@ -344,13 +344,19 @@ def api_kb_upload(request):
 @require_POST
 def api_kb_resource_update(request, resource_id):
     """Edit metadata, category, or active state; revalidate dependent answers/packs."""
+    try:
+        payload = json.loads(request.body.decode('utf-8'))
+        if not isinstance(payload, dict):
+            raise ValueError()
+    except (ValueError, UnicodeError):
+        return JsonResponse({'ok': False, 'error': 'Invalid JSON body'}, status=400)
+    if 'is_active' in payload:
+        if set(payload) != {'is_active'} or type(payload['is_active']) is not bool:
+            return JsonResponse({'ok': False, 'error': 'Expected a boolean is_active toggle.'}, status=400)
+        return _rust_kb_proxy(f'/kb/books/{resource_id}/active', 'POST', payload)
     resource = Resource.objects.filter(pk=resource_id).first()
     if not resource:
         return JsonResponse({'ok': False, 'error': 'Resource not found.'}, status=404)
-    try:
-        payload = json.loads(request.body.decode('utf-8'))
-    except Exception:
-        return JsonResponse({'ok': False, 'error': 'Invalid JSON body'}, status=400)
 
     changes = []
     for field in RESOURCE_EDIT_FIELDS:

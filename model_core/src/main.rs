@@ -394,7 +394,20 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
         _ => {
             if let Some(rest) = path.strip_prefix("/kb/books/") {
                 let rest = rest.trim_end_matches('/');
-                if let Some(id) = rest.strip_suffix("/reindex") {
+                if let Some(id) = rest.strip_suffix("/active") {
+                    if method == "POST" {
+                        let root = Json::parse(&body_str).unwrap_or(Json::Null);
+                        let Some(active) = root.get_bool("is_active") else { return err_json("400 Bad Request", "is_active must be boolean"); };
+                        return match db.set_book_active(id, active) {
+                            Ok(true) => {
+                                let _ = fs::remove_file(kb.indexes_dir().join("global.count"));
+                                ("200 OK".into(), ct, format!("{{\"ok\":true,\"is_active\":{}}}", active))
+                            }
+                            Ok(false) => err_json("404 Not Found", "Book not found."),
+                            Err(e) => err_json("500 Internal Server Error", &e),
+                        };
+                    }
+                } else if let Some(id) = rest.strip_suffix("/reindex") {
                     if method == "POST" { return route_reindex(id, state); }
                 } else if let Some(id) = rest.strip_suffix("/delete") {
                     if method == "POST" { return route_delete(id, &kb); }
@@ -610,7 +623,7 @@ fn route_upload(raw_body: &[u8], kb: &Arc<Pipeline>, db: &Arc<Mysql>) -> (String
         let title = fields.get("title").filter(|s| !s.is_empty()).cloned()
             .unwrap_or_else(|| Path::new(&fname).file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string());
         let b = Book {
-            id: id.clone(), title,
+            id: id.clone(), title, is_active: true,
             original_filename: Some(stored_name.clone()),
             author: fields.get("author").cloned(),
             language: fields.get("language").cloned(),

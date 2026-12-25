@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS knowledge_settings (
 CREATE TABLE IF NOT EXISTS knowledge_books (
     id CHAR(36) NOT NULL PRIMARY KEY,
     title VARCHAR(500) NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
     original_filename VARCHAR(500),
     author VARCHAR(255),
     language VARCHAR(64),
@@ -186,6 +187,7 @@ CREATE TABLE IF NOT EXISTS knowledge_processing_logs (
 pub struct Book {
     pub id: String,
     pub title: String,
+    pub is_active: bool,
     pub original_filename: Option<String>,
     pub author: Option<String>,
     pub language: Option<String>,
@@ -243,6 +245,10 @@ impl Mysql {
             conn.exec_drop("ALTER TABLE knowledge_books ADD COLUMN content_hash VARCHAR(64)", ())
                 .map_err(|e| format!("migration content_hash: {}", e))?;
         }
+        let active_col: Option<u64> = conn.query_first("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='knowledge_books' AND COLUMN_NAME='is_active'").map_err(|e| e.to_string())?;
+        if active_col.unwrap_or(0) == 0 {
+            conn.query_drop("ALTER TABLE knowledge_books ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE").map_err(|e| e.to_string())?;
+        }
         // Allow deletion audit logs to survive book deletion (ON DELETE SET NULL).
         let nullable: Option<String> = conn.exec_first(
             "SELECT IS_NULLABLE FROM information_schema.COLUMNS
@@ -276,7 +282,7 @@ impl Mysql {
         if ids.is_empty() || reviewer.trim().is_empty() { return Ok(false); }
         for value in ids {
             let Some(book_id) = value.as_str() else { return Ok(false); };
-            let found: Option<String> = tx.exec_first("SELECT id FROM knowledge_books WHERE id=? AND status='indexed' AND indexed_at IS NOT NULL FOR UPDATE", (book_id,)).map_err(|e| e.to_string())?;
+            let found: Option<String> = tx.exec_first("SELECT id FROM knowledge_books WHERE id=? AND is_active=TRUE AND status='indexed' AND indexed_at IS NOT NULL FOR UPDATE", (book_id,)).map_err(|e| e.to_string())?;
             if found.is_none() { return Ok(false); }
         }
         tx.exec_drop("UPDATE fast_aq_entries SET status='approved', approved_by=?, approved_at=CURRENT_TIMESTAMP WHERE id=? AND status='draft'", (reviewer, id)).map_err(|e| e.to_string())?;
@@ -325,7 +331,7 @@ impl Mysql {
         for value in ids {
             let Some(book_id) = value.as_str() else { return Ok(None); };
             let valid: Option<u64> = conn.exec_first(
-                "SELECT COUNT(*) FROM knowledge_books b JOIN fast_aq_entries a ON a.id=? WHERE b.id=? AND b.status='indexed' AND b.indexed_at IS NOT NULL AND b.updated_at < a.approved_at AND b.indexed_at < a.approved_at",
+                "SELECT COUNT(*) FROM knowledge_books b JOIN fast_aq_entries a ON a.id=? WHERE b.id=? AND b.is_active=TRUE AND b.status='indexed' AND b.indexed_at IS NOT NULL AND b.updated_at < a.approved_at AND b.indexed_at < a.approved_at",
                 (&id, book_id),
             ).map_err(|e| e.to_string())?;
             if valid != Some(1) { return Ok(None); }
@@ -403,13 +409,26 @@ impl Mysql {
         .map_err(|e| format!("insert_book_meta: {}", e))
     }
 
+    pub fn set_book_active(&self, id: &str, active: bool) -> Result<bool, String> {
+        let mut conn = self.conn()?;
+        let mut tx = conn.start_transaction(mysql::TxOpts::default()).map_err(|e| e.to_string())?;
+        let old: Option<bool> = tx.exec_first("SELECT is_active FROM knowledge_books WHERE id=? FOR UPDATE", (id,)).map_err(|e| e.to_string())?;
+        if let Some(old) = old {
+            if old != active {
+                tx.exec_drop("UPDATE knowledge_books SET is_active=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (active,id)).map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(old.is_some())
+    }
+
     pub fn list_books(&self) -> Result<Vec<Book>, String> {
         let mut conn = self.conn()?;
         let rows: Vec<Row> = conn
             .query("SELECT id, title, original_filename, author, language, subject, edition,
                            category, file_type, file_size, total_pages, total_chunks,
                            total_vectors, embedding_model, embedding_version, index_file,
-                           status, error_message
+                           status, error_message, is_active
                     FROM knowledge_books ORDER BY created_at DESC")
             .map_err(|e| format!("list_books: {}", e))?;
         Ok(rows.into_iter().map(Book::from_row).collect())
@@ -422,7 +441,7 @@ impl Mysql {
                 "SELECT id, title, original_filename, author, language, subject, edition,
                           category, file_type, file_size, total_pages, total_chunks,
                           total_vectors, embedding_model, embedding_version, index_file,
-                          status, error_message
+                          status, error_message, is_active
                    FROM knowledge_books WHERE id = ?",
                 (id,),
             )
@@ -558,7 +577,7 @@ impl Mysql {
                 (bid,),
             ).map_err(|e| format!("get_vectors(book): {}", e))?,
             None => conn.query(
-                "SELECT chunk_id, vector, dim FROM knowledge_vectors"
+                "SELECT v.chunk_id, v.vector, v.dim FROM knowledge_vectors v JOIN knowledge_chunks c ON c.id=v.chunk_id JOIN knowledge_books b ON b.id=c.book_id WHERE b.is_active=TRUE"
             ).map_err(|e| format!("get_vectors(all): {}", e))?,
         };
         Ok(rows.into_iter().map(|r| {
@@ -705,6 +724,7 @@ impl Book {
         Self {
             id: row.get("id").expect("id not null"),
             title: row.get("title").expect("title not null"),
+            is_active: row.get("is_active").expect("is_active not null"),
             original_filename: row.get::<Option<String>, _>("original_filename").flatten(),
             author: row.get::<Option<String>, _>("author").flatten(),
             language: row.get::<Option<String>, _>("language").flatten(),
@@ -803,7 +823,7 @@ impl Mysql {
                 SHA2(k.text,256),k.book_id FROM knowledge_chunks k WHERE k.book_id=?
             ) n JOIN knowledge_books b ON b.id=n.book_id
             JOIN fast_aq_entries a ON a.id=?
-            WHERE b.status='indexed' AND b.indexed_at IS NOT NULL
+            WHERE b.is_active=TRUE AND b.status='indexed' AND b.indexed_at IS NOT NULL
               AND a.status='approved' AND a.approved_at IS NOT NULL
               AND a.approved_by IS NOT NULL AND TRIM(a.approved_by)<>''
               AND b.updated_at<a.approved_at AND b.indexed_at<a.approved_at
@@ -1136,7 +1156,7 @@ impl Mysql {
             FROM knowledge_books b JOIN knowledge_chunks k ON k.book_id=b.id
             JOIN knowledge_vectors v ON v.chunk_id=k.id
             JOIN fast_aq_entries a ON a.id=?
-            WHERE b.id=? AND b.status='indexed' AND b.indexed_at IS NOT NULL
+            WHERE b.id=? AND b.is_active=TRUE AND b.status='indexed' AND b.indexed_at IS NOT NULL
               AND a.status='approved' AND a.approved_at IS NOT NULL
               AND a.approved_by IS NOT NULL AND TRIM(a.approved_by)<>''
               AND b.updated_at<a.approved_at AND b.indexed_at<a.approved_at

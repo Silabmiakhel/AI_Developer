@@ -407,17 +407,17 @@ impl Pipeline {
         let chunks = self.db.get_chunks(None)?;
         let chunk_map: HashMap<String, ChunkMeta> = chunks.into_iter().map(|c| (c.id.clone(), c)).collect();
         let books = self.db.list_books()?;
-        let book_map: HashMap<String, Book> = books.into_iter().map(|b| (b.id.clone(), b)).collect();
+        let book_map: HashMap<String, Book> = books.into_iter().filter(|b| b.is_active).map(|b| (b.id.clone(), b)).collect();
 
         // Lexical IDF-weighted query term coverage (corpus-independent).
         let q_tokens = crate::embedding::tokenize(query);
         let q_set: std::collections::HashSet<String> = q_tokens.iter().cloned().collect();
         let mut df: HashMap<String, usize> = HashMap::new();
-        for c in chunk_map.values() {
+        for c in chunk_map.values().filter(|c| book_map.contains_key(&c.book_id)) {
             let seen: std::collections::HashSet<String> = crate::embedding::tokenize(&c.text).into_iter().collect();
             for t in seen { if q_set.contains(&t) { *df.entry(t).or_insert(0) += 1; } }
         }
-        let n_docs = chunk_map.len().max(1) as f64;
+        let n_docs = chunk_map.values().filter(|c| book_map.contains_key(&c.book_id)).count().max(1) as f64;
         let idf = |t: &str| -> f64 { (1.0 + n_docs / (1.0 + *df.get(t).unwrap_or(&0) as f64)).ln() };
         let total_q_idf: f64 = q_set.iter().map(|t| idf(t)).sum();
 
@@ -487,9 +487,10 @@ impl Pipeline {
             let (index_kind, indexing_date, _) = self.db.get_index_info(&b.id)
                 .ok().flatten().unwrap_or((String::new(), String::new(), 0));
             format!(
-                "{{\"book_id\":{},\"book_name\":{},\"category\":{},\"language\":{},\"author\":{},\"subject\":{},\"edition\":{},\"original_filename\":{},\"file_type\":{},\"file_size\":{},\"total_pages\":{},\"total_chunks\":{},\"total_vectors\":{},\"embedding_model\":{},\"indexing_date\":{},\"status\":{},\"index_kind\":{},\"error_message\":{}}}",
+                "{{\"book_id\":{},\"book_name\":{},\"is_active\":{},\"category\":{},\"language\":{},\"author\":{},\"subject\":{},\"edition\":{},\"original_filename\":{},\"file_type\":{},\"file_size\":{},\"total_pages\":{},\"total_chunks\":{},\"total_vectors\":{},\"embedding_model\":{},\"indexing_date\":{},\"status\":{},\"index_kind\":{},\"error_message\":{}}}",
                 json_string(&b.id),
                 json_string(&b.title),
+                b.is_active,
                 crate::json::json_opt_str(&b.category),
                 crate::json::json_opt_str(&b.language),
                 crate::json::json_opt_str(&b.author),
