@@ -7,8 +7,8 @@ use arc_swap::ArcSwapOption;
 use std::sync::{Arc, LazyLock};
 
 const EXPERIMENT_BUDGET: usize = 64 * 1024 * 1024;
-const MAX_NODES: usize = 262144;
-const MAX_EDGES: usize = 1048576;
+pub(crate) const MAX_NODES: usize = 262144;
+pub(crate) const MAX_EDGES: usize = 1048576;
 struct Resident {
     generation: u64,
     graph: CsrStorage,
@@ -204,6 +204,25 @@ mod cycle_contract {
         let json = crate::json::Json::parse(&settings.2).unwrap();
         assert_eq!(json.get("evidence_cycles").unwrap().get_u64("completed"), Some(2));
         assert_eq!(versioned_policy_snapshot().0, policy);
+        let rows = vec![
+            ("book".into(),"b".into(),"".into(),"".into(),"".into()),
+            ("chapter".into(),"c".into(),"book".into(),"b".into(),"".into()),
+            ("section".into(),"s".into(),"chapter".into(),"c".into(),"".into()),
+            ("chunk".into(),"k".into(),"section".into(),"s".into(),"a".repeat(64)),
+        ];
+        let (names,edges) = crate::deputy::kb_graph("b",&rows).unwrap();
+        assert_eq!(edges,vec![(0,1),(1,2),(2,3)]);
+        assert!(names.iter().all(|n| n.len()==128));
+        let mut invalid = rows.clone();
+        invalid[3].3 = "missing".into();
+        assert!(crate::deputy::kb_graph("b",&invalid).is_err());
+        let mut changed = rows.clone();
+        changed[3].4 = "b".repeat(64);
+        assert_ne!(crate::deputy::kb_graph("b",&changed).unwrap().0[3],names[3]);
+        let kb = crate::deputy::run_kb_rows(&approval,before.1+2,"b",&rows,4).unwrap();
+        assert_eq!(kb.experiment.snapshot_generation,before.1+3);
+        assert_eq!(status(),(true,before.1+3,4,3));
+        assert_eq!(versioned_policy_snapshot().0,policy);
         // Restore empty initial holder for other tests; no production reset API.
         HOLDER.snapshot.store(None);
     }

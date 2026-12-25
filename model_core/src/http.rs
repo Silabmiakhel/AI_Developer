@@ -140,12 +140,17 @@ fn extract_param(header: &str, key: &str) -> Option<String> {
 // Loopback only; never trusts forwarded addresses. No policy is automatically applied.
 pub(crate) fn deputy_route(method: &str, path: &str, body: &[u8], headers: &str,
     loopback: bool, secret: &str) -> Option<(String, String, String)> {
+    deputy_route_with_db(method,path,body,headers,loopback,secret,None)
+}
+
+pub(crate) fn deputy_route_with_db(method: &str, path: &str, body: &[u8], headers: &str,
+    loopback: bool, secret: &str, db: Option<&crate::mysql::Mysql>) -> Option<(String,String,String)> {
     let response = |status: &str, body: String| (status.to_owned(), "application/json; charset=utf-8".to_owned(), body);
     let error = |status: &str, message: &str| response(status, format!(r#"{{"error":"{}"}}"#, message));
     if (method, path) == ("GET", "/deputy/settings") {
         return Some(response("200 OK", crate::deputy::settings_json()));
     }
-    if (method, path) != ("POST", "/deputy/evidence-cycle") { return None; }
+    if method != "POST" || !matches!(path,"/deputy/evidence-cycle"|"/deputy/kb-cycle") { return None; }
     let mut auth = headers.lines().skip(1).filter_map(|line| {
         let (key, value) = line.split_once(':')?;
         key.eq_ignore_ascii_case("authorization").then_some(value.trim())
@@ -188,6 +193,19 @@ pub(crate) fn deputy_route(method: &str, path: &str, body: &[u8], headers: &str,
     if !approval.is_approved() { return Some(error("403 Forbidden", "Cycle approval required")); }
     fn integer(v: &crate::json::Json) -> Option<u64> {
         v.as_f64().filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= 9007199254740991.0).map(|n| n as u64)
+    }
+    if path == "/deputy/kb-cycle" {
+        let parsed = (|| Some((integer(root.get("expected_generation")?)?,
+            usize::try_from(integer(root.get("limit")?)?).ok()?,
+            root.get_str("book_id")?,root.get_str("approval_id")?)))();
+        let Some((generation,limit,book,approval_id)) = parsed else {
+            return Some(error("400 Bad Request","Invalid KB cycle fields"));
+        };
+        let Some(db) = db else { return Some(error("503 Service Unavailable","KB unavailable")); };
+        return Some(match crate::deputy::run_kb_cycle(db,&approval,generation,book,approval_id,limit) {
+            Ok(r) => response("200 OK",r.to_json()),
+            Err(_) => error("400 Bad Request","KB cycle rejected or unavailable"),
+        });
     }
     let parsed = (|| {
         let generation = integer(root.get("expected_generation")?)?;

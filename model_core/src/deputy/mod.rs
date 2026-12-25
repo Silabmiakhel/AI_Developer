@@ -113,3 +113,63 @@ impl CycleReport {
             p.max_dense_bytes, p.max_dense_nodes, p.min_discovered, p.min_scanned)
     }
 }
+
+pub(crate) type KbRow = (String,String,String,String,String);
+
+/// Deterministic, typed, content-dependent identities. No raw text enters CSR.
+/// A missing parent, duplicate identity or oversized batch fails closed.
+pub(crate) fn kb_graph(book: &str, rows: &[KbRow])
+    -> Result<(Vec<String>, Vec<(usize,usize)>), &'static str> {
+    use crate::kernel::evidence::{identity, live_snapshot::{MAX_NODES, MAX_EDGES}};
+    use std::collections::{HashMap, HashSet};
+    if rows.is_empty() || rows.len()>MAX_NODES { return Err("KB graph bounds"); }
+    let mut names = Vec::new();
+    let mut edges = Vec::new();
+    let mut ids = HashMap::new();
+    let mut hashes = HashSet::new();
+    for (kind,id,pk,pid,payload) in rows {
+        if id.is_empty() || id.len()>36 || payload.len()>64 { return Err("invalid KB identity"); }
+        let parent = match kind.as_str() {
+            "book" if names.is_empty() && id==book && pk.is_empty() && pid.is_empty() => None,
+            "chapter" if pk=="book" => Some((pk.as_str(),pid.as_str())),
+            "section" if pk=="chapter" => Some((pk.as_str(),pid.as_str())),
+            "chunk" if matches!(pk.as_str(),"book"|"chapter"|"section") && payload.len()==64 => Some((pk.as_str(),pid.as_str())),
+            _ => return Err("invalid KB hierarchy"),
+        };
+        let index = names.len();
+        let parent_index = match parent {
+            Some(key) => Some(*ids.get(&key).ok_or("missing KB parent")?),
+            None => None,
+        };
+        let name = identity(book, &format!("kb-v1:{}:{}",kind,id),
+            &format!("{}:{}:{}",pk,pid,payload));
+        if !hashes.insert(name.clone()) || ids.insert((kind.as_str(),id.as_str()),index).is_some() {
+            return Err("duplicate KB identity");
+        }
+        names.push(name);
+        if let Some(p) = parent_index {
+            if edges.len()>=MAX_EDGES { return Err("KB edge bounds"); }
+            edges.push((p,index));
+        }
+    }
+    Ok((names,edges))
+}
+
+pub(crate) fn run_kb_cycle(db: &crate::mysql::Mysql, approval: &CycleApproval,
+    generation: u64, book: &str, approval_id: &str, limit: usize)
+    -> Result<CycleReport, &'static str> {
+    if !approval.is_approved() { return Err("cycle not approved"); }
+    if book.is_empty() || book.len()>36 || approval_id.is_empty() || approval_id.len()>36 {
+        return Err("invalid KB selection");
+    }
+    let rows = db.deputy_kb_rows(book,approval_id).map_err(|_| "KB read failed")?;
+    run_kb_rows(approval,generation,book,&rows,limit)
+}
+
+pub(crate) fn run_kb_rows(approval: &CycleApproval, generation: u64, book: &str,
+    rows: &[KbRow], limit: usize) -> Result<CycleReport, &'static str> {
+    let (names,edges) = kb_graph(book,rows)?;
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let relations: Vec<(&str,&str)> = edges.iter().map(|&(a,b)| (refs[a],refs[b])).collect();
+    run_governed_evidence_cycle(approval,generation,&refs,&relations,&[0],limit)
+}

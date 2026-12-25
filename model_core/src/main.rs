@@ -155,11 +155,14 @@ fn main() {
 fn handle_client(mut stream: TcpStream, state: Arc<Mutex<AppState>>) {
     let (method, path, body, headers) = read_http_request(&mut stream).unwrap_or_default();
     let loopback = stream.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
-    let secret = if path == "/deputy/evidence-cycle" {
+    let secret = if matches!(path.as_str(), "/deputy/evidence-cycle" | "/deputy/kb-cycle") {
         std::env::var("MADAR_DEPUTY_ADMIN_TOKEN").unwrap_or_default()
     } else { String::new() };
-    let (status, content_type, resp_body) = if let Some(response) =
-        http::deputy_route(&method, &path, &body, &headers, loopback, &secret) {
+    let kb_db = if path == "/deputy/kb-cycle" { Some(Arc::clone(&state.lock().unwrap().db)) } else { None };
+    let deputy_response = if kb_db.is_some() {
+        http::deputy_route_with_db(&method,&path,&body,&headers,loopback,&secret,kb_db.as_deref())
+    } else { http::deputy_route(&method,&path,&body,&headers,loopback,&secret) };
+    let (status, content_type, resp_body) = if let Some(response) = deputy_response {
         response
     } else {
         CLIENT_HEADERS.with(|h| *h.borrow_mut() = headers);

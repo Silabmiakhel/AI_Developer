@@ -773,3 +773,40 @@ impl Mysql {
         self.conn()?.query("SELECT id,kind,status,requested_by,CAST(started_at AS CHAR),CAST(finished_at AS CHAR),elapsed_ms,output FROM benchmark_runs ORDER BY started_at DESC,id DESC LIMIT 20").map_err(|e|e.to_string())
     }
 }
+
+impl Mysql {
+    /// One InnoDB statement snapshot; only an explicitly selected indexed book
+    /// referenced by a still-current approved Fast A&Q entry is eligible.
+    /// Approval of an answer is not blanket approval of all book contents.
+    pub(crate) fn deputy_kb_rows(&self, book: &str, approval: &str)
+        -> Result<Vec<crate::deputy::KbRow>, String> {
+        use crate::kernel::evidence::live_snapshot::MAX_NODES;
+        let rows: Vec<(String,String,String,String,String)> = self.conn()?.exec(
+            r#"SELECT n.kind,n.id,n.parent_kind,n.parent_id,n.payload
+            FROM (
+              SELECT 'book' kind,b.id,'' parent_kind,'' parent_id,
+                COALESCE(b.content_hash,'') payload,b.id book_id FROM knowledge_books b WHERE b.id=?
+              UNION ALL
+              SELECT 'chapter',c.id,'book',c.book_id,'',c.book_id FROM knowledge_chapters c WHERE c.book_id=?
+              UNION ALL
+              SELECT 'section',s.id,'chapter',c.id,'',c.book_id FROM knowledge_sections s
+                JOIN knowledge_chapters c ON c.id=s.chapter_id WHERE c.book_id=?
+              UNION ALL
+              SELECT 'chunk',k.id,
+                CASE WHEN k.section_id IS NOT NULL THEN 'section' WHEN k.chapter_id IS NOT NULL THEN 'chapter' ELSE 'book' END,
+                COALESCE(k.section_id,k.chapter_id,k.book_id),
+                SHA2(k.text,256),k.book_id FROM knowledge_chunks k WHERE k.book_id=?
+            ) n JOIN knowledge_books b ON b.id=n.book_id
+            JOIN fast_aq_entries a ON a.id=?
+            WHERE b.status='indexed' AND b.indexed_at IS NOT NULL
+              AND a.status='approved' AND a.approved_at IS NOT NULL
+              AND a.approved_by IS NOT NULL AND TRIM(a.approved_by)<>''
+              AND b.updated_at<a.approved_at AND b.indexed_at<a.approved_at
+              AND JSON_TYPE(a.evidence_json)='ARRAY'
+              AND JSON_CONTAINS(a.evidence_json,JSON_QUOTE(b.id))
+            ORDER BY CASE n.kind WHEN 'book' THEN 0 WHEN 'chapter' THEN 1 WHEN 'section' THEN 2 ELSE 3 END,n.id
+            LIMIT ?"#, (book,book,book,book,approval,(MAX_NODES+1) as u64))
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+}
