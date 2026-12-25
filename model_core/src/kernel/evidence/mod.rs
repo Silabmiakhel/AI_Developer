@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod concurrency_stress_benchmark;
+#[cfg(test)]
 mod fresh_holdout_benchmark;
 #[cfg(test)]
 mod adaptive_impact_order;
