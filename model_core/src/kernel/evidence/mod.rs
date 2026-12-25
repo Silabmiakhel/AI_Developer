@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod offline_calibration;
+#[cfg(test)]
 mod selection_evaluation;
 #[cfg(test)]
 mod calibrated_selector;
