@@ -110,3 +110,38 @@ fn reasoning_json_contract() {
     assert!(out.contains(&format!(r#""premises":["{}"],"depth":1,"min_supporting_books":1,"root_evidence":2"#,ids[0].to_hex())));
     assert!(out.len()<=256*1024);
 }
+
+pub(crate) fn teacher_distillation_report_json(experiences:&[crate::kernel::evidence::experience_distillation::DistilledExperience])->Result<String,&'static str> {
+    use std::fmt::Write;
+    use crate::kernel::evidence::experience_distillation::ExperienceVerdict;
+    const MAX_JSON:usize=256*1024;
+    if experiences.len()>MAX_SOURCES { return Err("teacher report count budget"); }
+    let mut ordered:Vec<_>=experiences.iter().collect();
+    ordered.sort_unstable_by(|a,b|b.confidence_ppm.cmp(&a.confidence_ppm).then_with(||a.experience_id.as_bytes().cmp(b.experience_id.as_bytes())));
+    if ordered.windows(2).any(|w|w[0].experience_id==w[1].experience_id) { return Err("duplicate experience"); }
+    let distilled=ordered.iter().filter(|r|r.verdict==ExperienceVerdict::Distilled).count();
+    let quarantined=ordered.iter().filter(|r|r.verdict==ExperienceVerdict::QuarantinedContested).count();
+    let mut out=format!(r#"{{"ok":true,"automatic_learning":false,"distilled":{},"quarantined_contested":{},"rejected_unsupported":{},"experiences":["#,distilled,quarantined,ordered.len()-distilled-quarantined);
+    for (i,r) in ordered.into_iter().enumerate() {
+        if i!=0 { out.push(','); }
+        write!(&mut out,r#"{{"experience_id":"{}","derivation_digest":"{}","verdict":"{}","confidence_ppm":{},"depth":{},"min_supporting_books":{},"root_evidence":{},"contested_ancestors":{}}}"#,
+            r.experience_id.to_hex(),r.derivation_digest.to_hex(),r.verdict.label(),r.confidence_ppm,r.depth,r.min_supporting_books,r.root_evidence,r.contested_ancestors).map_err(|_|"teacher report serialization")?;
+        if out.len()>MAX_JSON-2 { return Err("teacher report byte budget"); }
+    }
+    out.push_str("]}");
+    Ok(out)
+}
+#[cfg(test)]
+#[test]
+fn teacher_report_contract() {
+    use crate::kernel::evidence::{experience_distillation::{DistilledExperience,ExperienceVerdict},identity::EvidenceIdentity};
+    let id=EvidenceIdentity::derive("test","teacher","experience");
+    let r=DistilledExperience{experience_id:id,derivation_digest:id,verdict:ExperienceVerdict::Distilled,
+        confidence_ppm:250000,depth:1,min_supporting_books:1,root_evidence:2,contested_ancestors:0,
+        teacher_model:"m".into(),teacher_version:"1".into(),trace_id:"t".into()};
+    let out=teacher_distillation_report_json(&[r]).unwrap();
+    let json=crate::json::Json::parse(&out).unwrap();
+    assert_eq!(json.get_bool("automatic_learning"),Some(false));
+    assert!(json.get("experiences").is_some());
+    assert!(out.contains(r#""distilled":1,"quarantined_contested":0,"rejected_unsupported":0"#));
+}
