@@ -1,15 +1,40 @@
 //! Initial Deputy policy configuration. No training engine is enabled.
 pub(crate) mod typed_synthesis;
 pub(crate) use typed_synthesis::run_typed_synthesis_cycle;
-pub fn settings_json() -> String {
-    format!(r#"{{"ok":true,"settings":{{"enabled":false,"automatic_learning":false,"weight_training":false,"teacher_authorization_required":true,"kb_evidence_required":true,"validation_required":true,"approval_required":true,"persistent_memory_ready":false,"status":"not_configured"}},"evidence_cycles":{}}}"#, status_json())
+/// Deputy policy flags, persisted as `deputy.*` KV settings and editable
+/// by staff through the web panel (token-gated POST /deputy/settings).
+/// Defaults are the safe configuration: the deputy is disabled and every
+/// authorization/evidence/validation/approval requirement is on. A stored
+/// value that does not parse falls back to the safe default for that flag —
+/// never to the permissive direction. These flags are governance policy
+/// records; flipping them does not by itself enable any training engine.
+pub fn settings_json(db: Option<&crate::mysql::Mysql>) -> String {
+    let flag = |key: &str, default: bool| -> bool {
+        let stored = db.and_then(|db| db.get_setting(&format!("deputy.{key}")).ok().flatten());
+        match stored.as_deref().map(str::trim) {
+            Some("1") | Some("true") | Some("TRUE") | Some("True") => true,
+            Some("0") | Some("false") | Some("FALSE") | Some("False") => false,
+            _ => default,
+        }
+    };
+    let enabled = flag("enabled", false);
+    format!(r#"{{"ok":true,"settings":{{"enabled":{},"automatic_learning":{},"weight_training":{},"teacher_authorization_required":{},"kb_evidence_required":{},"validation_required":{},"approval_required":{},"persistent_memory_ready":false,"status":"{}"}},"evidence_cycles":{}}}"#,
+        enabled,
+        flag("automatic_learning", false),
+        flag("weight_training", false),
+        flag("teacher_authorization_required", true),
+        flag("kb_evidence_required", true),
+        flag("validation_required", true),
+        flag("approval_required", true),
+        if enabled { "enabled" } else { "not_configured" },
+        status_json())
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn training_is_disabled_by_default() {
-        let json = crate::json::Json::parse(&super::settings_json()).unwrap();
+        let json = crate::json::Json::parse(&super::settings_json(None)).unwrap();
         let settings = json.get("settings").unwrap();
         assert_eq!(settings.get_bool("automatic_learning"), Some(false));
         assert_eq!(settings.get_bool("weight_training"), Some(false));

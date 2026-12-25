@@ -1,10 +1,27 @@
-# LLaMA-Factory template; full training requires independent hardware admission.
+# LLaMA-Factory template — Track A (weekly books, full fine-tuning).
+# Schedule (reconciled D4): weekly track ONLY (weekly / new-volume triggered);
+# never run by the nightly 02:00 job.
+# Dataset contract (Step 4): run_training.py points dataset_dir at the Rust
+# export directory, which contains train.jsonl/eval.jsonl/dataset_info.json
+# with the madar_weekly_* entries written by the core exporter.
 model_name_or_path: Qwen/Qwen3.5-9B
 stage: pt
 do_train: true
 finetuning_type: full
 dataset: madar_weekly_train
 eval_dataset: madar_weekly_eval
+dataset_dir: model_evolution/datasets/weekly
+cutoff_len: 4096
+packing: false
 learning_rate: 1.0e-5
+num_train_epochs: 1.0
+per_device_train_batch_size: 2
+gradient_accumulation_steps: 8
+lr_scheduler_type: cosine
+warmup_ratio: 0.03
+logging_steps: 10
+save_steps: 500
 bf16: true
+gradient_checkpointing: true
+overwrite_output_dir: false
 output_dir: model_evolution/safetensors/weekly

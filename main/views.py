@@ -1,4 +1,4 @@
-﻿import json
+import json
 import os
 import urllib.error
 import urllib.request
@@ -157,7 +157,7 @@ def api_model_status(request):
         return JsonResponse({'ok': False, 'error': str(e), 'core_url': CORE_URL}, status=503)
 
 
-MODEL_RUNTIME_BOUNDS = {'chat_timeout_secs': (1, 3600), 'health_timeout_secs': (1, 60), 'max_context_tokens': (1024, 32768), 'n_gpu_layers': (-1, 2147483647)}
+MODEL_RUNTIME_BOUNDS = {'chat_timeout_secs': (1, 3600), 'health_timeout_secs': (1, 60), 'max_context_tokens': (1024, 32768), 'n_gpu_layers': (-1, 2147483647), 'llama_port': (1, 65535), 'core_port': (1, 65535), 'threads': (0, 1024), 'ctx_size': (0, 1048576)}
 
 
 def api_model_settings(request):
@@ -251,6 +251,173 @@ def api_chat(request):
         'sources': [] if refusal else sources,
         'retrieval': {'method': 'rust', 'candidates': 0 if refusal else len(sources)},
     })
+
+
+# --- Madar-LLM v2 model evolution status (read-only, staff only) ---
+@require_GET
+def api_model_evolution_status(request):
+    """Proxy the Rust evolution status; never mutates the registry or chat model."""
+    if not (request.user.is_authenticated and request.user.is_active and (request.user.is_staff or request.user.is_superuser)):
+        return JsonResponse({'ok': False, 'error': 'Staff access required'}, status=403)
+    token = os.environ.get('MADAR_EVOLUTION_ADMIN_TOKEN', '')
+    if len(token) < 32:
+        return JsonResponse({'ok': False, 'error': 'Evolution status token is not configured on the server'}, status=503)
+    try:
+        body = json.dumps({'action': 'status', 'token': token}).encode('utf-8')
+        req = urllib.request.Request(
+            CORE_URL + '/model-evolution/status',
+            data=body,
+            headers={'Content-Type': 'application/json'},
+            method='POST',
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode('utf-8', errors='replace'))
+        return JsonResponse(data)
+    except urllib.error.HTTPError as e:
+        try:
+            data = json.loads(e.read().decode('utf-8', errors='replace'))
+        except Exception:
+            data = {'ok': False, 'error': str(e)}
+        return JsonResponse(data, status=e.code)
+    except Exception as e:
+        return JsonResponse({'ok': False, 'error': f'Model core unavailable: {e}'}, status=503)
+
+
+EVOLUTION_INT_BOUNDS = {
+    'min_idle_secs': (0, 604800),
+    'max_gpu_mem_used_mb': (0, 1048576),
+    'nightly_lora_rank': (1, 1024),
+    'nightly_lora_alpha': (1, 4096),
+    'nightly_min_samples': (0, 10000000),
+    'weekly_min_samples': (0, 10000000),
+    'weekly_interval_secs': (0, 2592000),
+}
+EVOLUTION_TEXT_FIELDS = ('safetensors_dir', 'gguf_dir', 'base_model')
+
+
+@require_POST
+def api_model_evolution_settings(request):
+    """Save evolution settings via the Rust core (staff only).
+
+    Accepts a per-track language-mix update (track + three ppm values) and/or
+    scalar gate settings (enabled, idle/GPU thresholds, LoRA sizes, sample
+    minima, artifact dirs, base model). Everything is validated here and
+    again in Rust before it is persisted in MySQL KV. These settings only
+    arm/configure the governed evolution path; this endpoint never starts
+    training and never switches the chat model.
+    """
+    if not (request.user.is_authenticated and request.user.is_active and (request.user.is_staff or request.user.is_superuser)):
+        return JsonResponse({'ok': False, 'error': 'Staff access required'}, status=403)
+    token = os.environ.get('MADAR_EVOLUTION_ADMIN_TOKEN', '')
+    if len(token) < 32:
+        return JsonResponse({'ok': False, 'error': 'Evolution settings token is not configured on the server'}, status=503)
+    try:
+        payload = json.loads(request.body.decode('utf-8'))
+    except Exception:
+        return JsonResponse({'ok': False, 'error': 'Invalid JSON'}, status=400)
+    if not isinstance(payload, dict):
+        return JsonResponse({'ok': False, 'error': 'Expected JSON object'}, status=400)
+    forward = {'token': token}
+    lang_keys = ('track', 'lang_fa_af_ppm', 'lang_en_ppm', 'lang_ar_ppm')
+    if any(key in payload for key in lang_keys):
+        track = payload.get('track')
+        if track not in ('weekly_books', 'nightly_experience'):
+            return JsonResponse({'ok': False, 'error': 'Unknown track'}, status=400)
+        values = {}
+        for key in lang_keys[1:]:
+            value = payload.get(key)
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 1000000:
+                return JsonResponse({'ok': False, 'error': 'Language targets must be integers from 0 to 1000000'}, status=400)
+            values[key] = value
+        if sum(values.values()) != 1000000:
+            return JsonResponse({'ok': False, 'error': 'Language targets must sum to 1000000 ppm'}, status=400)
+        forward['track'] = track
+        forward.update(values)
+    if 'enabled' in payload:
+        if not isinstance(payload['enabled'], bool):
+            return JsonResponse({'ok': False, 'error': 'enabled must be a boolean'}, status=400)
+        forward['enabled'] = payload['enabled']
+    for key, (low, high) in EVOLUTION_INT_BOUNDS.items():
+        if key in payload:
+            value = payload[key]
+            if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+                return JsonResponse({'ok': False, 'error': f'{key} must be an integer in {low}..{high}'}, status=400)
+            forward[key] = value
+    for key in EVOLUTION_TEXT_FIELDS:
+        if key in payload:
+            value = payload[key]
+            if not isinstance(value, str):
+                return JsonResponse({'ok': False, 'error': f'{key} must be a string'}, status=400)
+            value = value.strip()
+            if not value or len(value) > 1000 or any(ord(c) < 32 or ord(c) == 127 for c in value):
+                return JsonResponse({'ok': False, 'error': f'invalid {key}'}, status=400)
+            if key == 'base_model' and not value.startswith('Qwen/'):
+                return JsonResponse({'ok': False, 'error': 'base_model must be a Qwen/ model id'}, status=400)
+            forward[key] = value
+    if len(forward) == 1:
+        return JsonResponse({'ok': False, 'error': 'No settings fields provided'}, status=400)
+    try:
+        body = json.dumps(forward).encode('utf-8')
+        req = urllib.request.Request(
+            CORE_URL + '/model-evolution/settings',
+            data=body,
+            headers={'Content-Type': 'application/json'},
+            method='POST',
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode('utf-8', errors='replace'))
+        return JsonResponse(data)
+    except urllib.error.HTTPError as e:
+        try:
+            data = json.loads(e.read().decode('utf-8', errors='replace'))
+        except Exception:
+            data = {'ok': False, 'error': str(e)}
+        return JsonResponse(data, status=e.code)
+    except Exception as e:
+        return JsonResponse({'ok': False, 'error': f'Model core unavailable: {e}'}, status=503)
+
+
+@require_POST
+def api_model_evolution_export(request):
+    """Export NEW samples for one track via the Rust core (staff only).
+
+    The core re-evaluates the idle gate live and refuses with 409 unless it
+    allows the track right now; that refusal passes through unchanged. On
+    success the response carries the repo-relative job directory
+    (model_evolution/exports/<track>/<yyyymmdd>-<salt>/) that the governed
+    training runner consumes. Nothing here trains or promotes a model.
+    """
+    if not (request.user.is_authenticated and request.user.is_active and (request.user.is_staff or request.user.is_superuser)):
+        return JsonResponse({'ok': False, 'error': 'Staff access required'}, status=403)
+    token = os.environ.get('MADAR_EVOLUTION_ADMIN_TOKEN', '')
+    if len(token) < 32:
+        return JsonResponse({'ok': False, 'error': 'Evolution export token is not configured on the server'}, status=503)
+    try:
+        payload = json.loads(request.body.decode('utf-8'))
+    except Exception:
+        return JsonResponse({'ok': False, 'error': 'Invalid JSON'}, status=400)
+    track = payload.get('track') if isinstance(payload, dict) else None
+    if track not in ('weekly_books', 'nightly_experience'):
+        return JsonResponse({'ok': False, 'error': 'Unknown track'}, status=400)
+    try:
+        body = json.dumps({'token': token, 'track': track}).encode('utf-8')
+        req = urllib.request.Request(
+            CORE_URL + '/model-evolution/export',
+            data=body,
+            headers={'Content-Type': 'application/json'},
+            method='POST',
+        )
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode('utf-8', errors='replace'))
+        return JsonResponse(data)
+    except urllib.error.HTTPError as e:
+        try:
+            data = json.loads(e.read().decode('utf-8', errors='replace'))
+        except Exception:
+            data = {'ok': False, 'error': str(e)}
+        return JsonResponse(data, status=e.code)
+    except Exception as e:
+        return JsonResponse({'ok': False, 'error': f'Model core unavailable: {e}'}, status=503)
 
 
 # --- Knowledge Base settings (DB-backed, Model Panel tab) ---

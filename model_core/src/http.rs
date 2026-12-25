@@ -148,9 +148,9 @@ pub(crate) fn deputy_route_with_db(method: &str, path: &str, body: &[u8], header
     let response = |status: &str, body: String| (status.to_owned(), "application/json; charset=utf-8".to_owned(), body);
     let error = |status: &str, message: &str| response(status, format!(r#"{{"error":"{}"}}"#, message));
     if (method, path) == ("GET", "/deputy/settings") {
-        return Some(response("200 OK", crate::deputy::settings_json()));
+        return Some(response("200 OK", crate::deputy::settings_json(db)));
     }
-    if method != "POST" || !matches!(path,"/deputy/evidence-cycle"|"/deputy/kb-cycle"|"/deputy/kb-multi-cycle"|"/api/deputy/admin"|"/api/deputy/admin/") { return None; }
+    if method != "POST" || !matches!(path,"/deputy/evidence-cycle"|"/deputy/kb-cycle"|"/deputy/kb-multi-cycle"|"/deputy/settings"|"/api/deputy/admin"|"/api/deputy/admin/") { return None; }
     if !authorize_admin_loopback(headers,loopback,secret) {
         return Some(error("403 Forbidden", "Deputy authorization required"));
     }
@@ -176,6 +176,33 @@ pub(crate) fn deputy_route_with_db(method: &str, path: &str, body: &[u8], header
     let Some(root) = std::str::from_utf8(body).ok().and_then(crate::json::Json::parse) else {
         return Some(error("400 Bad Request", "Invalid JSON"));
     };
+    // Deputy policy settings (staff panel): partial boolean updates of the
+    // seven `deputy.*` flags. Every supplied value must be a boolean and at
+    // least one flag must be present; all values are validated before the
+    // first write, and the response is the re-read persisted configuration.
+    if path == "/deputy/settings" {
+        let Some(db) = db else { return Some(error("503 Service Unavailable", "KB unavailable")); };
+        let Some(settings) = root.get("settings") else {
+            return Some(error("400 Bad Request", "Deputy settings object required"));
+        };
+        const FLAGS: [&str; 7] = ["enabled", "automatic_learning", "weight_training", "teacher_authorization_required", "kb_evidence_required", "validation_required", "approval_required"];
+        let mut updates: Vec<(String, String)> = Vec::new();
+        for flag in FLAGS {
+            if settings.get(flag).is_some() {
+                let Some(value) = settings.get_bool(flag) else {
+                    return Some(error("400 Bad Request", "Deputy settings must be booleans"));
+                };
+                updates.push((format!("deputy.{flag}"), if value { "1".to_owned() } else { "0".to_owned() }));
+            }
+        }
+        if updates.is_empty() { return Some(error("400 Bad Request", "No deputy settings provided")); }
+        for (key, value) in &updates {
+            if db.set_setting(key, value).is_err() {
+                return Some(error("500 Internal Server Error", "Could not save deputy settings"));
+            }
+        }
+        return Some(response("200 OK", crate::deputy::settings_json(Some(db))));
+    }
     let Some(a) = root.get("approval") else { return Some(error("403 Forbidden", "Cycle approval required")); };
     let approval = crate::deputy::CycleApproval {
         teacher_authorized: a.get_bool("teacher_authorized") == Some(true),

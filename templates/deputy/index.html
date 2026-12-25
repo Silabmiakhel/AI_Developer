@@ -92,7 +92,49 @@
     {% if not deputy_ready %}
     <p class="settings-note" role="status">Deputy configuration unavailable. Check the Rust core.</p>
     {% else %}
-    <p class="settings-note">Read-only initial configuration. Training and editable settings are not implemented yet.</p>
+    <p class="settings-note">Policy settings below are persisted in the Rust core (MySQL `deputy.*` keys) and validated there; staff-only. They are governance flags: flipping them does not by itself enable any training engine, and cycle actions still require the explicit approvals above.</p>
+    <form id="deputy-settings-form" action="{% url 'deputy_admin' %}" method="post">
+      {% csrf_token %}
+      <label><input type="checkbox" id="dep_enabled" {% if deputy_settings.enabled %}checked{% endif %}> Deputy enabled</label><br>
+      <label><input type="checkbox" id="dep_automatic_learning" {% if deputy_settings.automatic_learning %}checked{% endif %}> Automatic learning</label><br>
+      <label><input type="checkbox" id="dep_weight_training" {% if deputy_settings.weight_training %}checked{% endif %}> Weight training</label><br>
+      <label><input type="checkbox" id="dep_teacher_authorization_required" {% if deputy_settings.teacher_authorization_required %}checked{% endif %}> Teacher authorization required</label><br>
+      <label><input type="checkbox" id="dep_kb_evidence_required" {% if deputy_settings.kb_evidence_required %}checked{% endif %}> KB evidence required</label><br>
+      <label><input type="checkbox" id="dep_validation_required" {% if deputy_settings.validation_required %}checked{% endif %}> Validation required</label><br>
+      <label><input type="checkbox" id="dep_approval_required" {% if deputy_settings.approval_required %}checked{% endif %}> Approval required</label><br>
+      <button type="submit">Save deputy settings</button>
+      <span id="deputy-settings-note" role="status"></span>
+    </form>
+    <script>
+      document.getElementById('deputy-settings-form').addEventListener('submit', async event => {
+        event.preventDefault();
+        const form = event.target;
+        const note = document.getElementById('deputy-settings-note');
+        const flag = id => document.getElementById(id).checked;
+        note.textContent = 'Saving...';
+        try {
+          const response = await fetch(form.action, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', 'X-CSRFToken': form.elements.csrfmiddlewaretoken.value},
+            body: JSON.stringify({action: 'update_settings', settings: {
+              enabled: flag('dep_enabled'),
+              automatic_learning: flag('dep_automatic_learning'),
+              weight_training: flag('dep_weight_training'),
+              teacher_authorization_required: flag('dep_teacher_authorization_required'),
+              kb_evidence_required: flag('dep_kb_evidence_required'),
+              validation_required: flag('dep_validation_required'),
+              approval_required: flag('dep_approval_required')
+            }})
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + response.status));
+          note.textContent = 'Saved.';
+          window.location.reload();
+        } catch (err) {
+          note.textContent = 'Save failed: ' + (err.message || err);
+        }
+      });
+    </script>
     {% if deputy_tab == 'general' %}
     <h2>General Settings</h2>
     <h3>UCEC — Shared Core Policy</h3>

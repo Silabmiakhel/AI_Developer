@@ -1,9 +1,12 @@
-﻿{% load static %}
+{% load static %}
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#232628">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232f7d5f'/%3E%3Ctext x='32' y='45' font-size='36' font-family='Arial' font-weight='bold' fill='white' text-anchor='middle'%3EM%3C/text%3E%3C/svg%3E">
+  <script>try{if(localStorage.getItem('madar_sidebar_collapsed')==='1')document.documentElement.classList.add('madar-collapsed');}catch(e){}</script>
   <title>Madar</title>
   <link rel="stylesheet" href="{% static 'css/style.css' %}">
 </head>
@@ -286,6 +289,7 @@
         <div class="tab-bar" role="tablist" aria-label="Model Panel sections">
           <button class="tab-btn is-active" type="button" role="tab" id="tabModelSettings" aria-selected="true" aria-controls="tabPanelModel" data-tab="model-settings">Model Settings</button>
           <button class="tab-btn" type="button" role="tab" id="tabKbSettings" aria-selected="false" aria-controls="tabPanelKb" data-tab="kb-settings">Knowledge Base Settings</button>
+          <button class="tab-btn" type="button" role="tab" id="tabEvolution" aria-selected="false" aria-controls="tabPanelEvolution" data-tab="model-evolution">Model Evolution</button>
         </div>
 
         <div class="panel-body tab-panel is-active" id="tabPanelModel" role="tabpanel" aria-labelledby="tabModelSettings" data-tab-panel="model-settings">
@@ -312,6 +316,18 @@
                 <span class="field-label">Context tokens</span>
                 <input class="field-input" id="set_max_context_tokens" name="max_context_tokens" type="number" min="1024" max="32768" step="1" required>
               </label>
+              <label class="field">
+                <span class="field-label">Core host (applies after core restart)</span>
+                <input class="field-input" id="set_core_host" name="core_host" type="text" spellcheck="false">
+              </label>
+              <label class="field">
+                <span class="field-label">Core port (applies after core restart)</span>
+                <input class="field-input" id="set_core_port" name="core_port" type="number" min="1" max="65535">
+              </label>
+              <label class="field">
+                <span class="field-label">Context size (mirrors Context tokens in the core)</span>
+                <input class="field-input" id="set_ctx_size" name="ctx_size" type="number" readonly>
+              </label>
               <label class="field"><span class="field-label">Chat timeout (seconds)</span><input class="field-input" id="set_chat_timeout_secs" name="chat_timeout_secs" type="number" min="1" max="3600" step="1" required></label>
               <label class="field"><span class="field-label">Health timeout (seconds)</span><input class="field-input" id="set_health_timeout_secs" name="health_timeout_secs" type="number" min="1" max="60" step="1" required></label>
               <label class="field"><span class="field-label">GPU layers (-1 = all, 0 = CPU)</span><input class="field-input" id="set_n_gpu_layers" name="n_gpu_layers" type="number" min="-1" max="2147483647" step="1" required></label>
@@ -334,7 +350,7 @@
             </div>
             <div class="settings-actions">
               <button class="btn-primary" type="submit" id="saveSettingsBtn">Save settings</button>
-              <span class="settings-note" id="settingsNote">Settings are saved by Rust model core (`model_core/settings.json`).</span>
+              <span class="settings-note" id="settingsNote">Settings are saved by Rust model core (`model_core/settings.json`). Core host/port take effect after a core restart and Django's MADAR_CORE_URL must point to the same address; ctx_size is synced by the core from Context tokens.</span>
             </div>
           </form>
         </div>
@@ -342,6 +358,7 @@
         <div class="panel-body tab-panel" id="tabPanelKb" role="tabpanel" aria-labelledby="tabKbSettings" data-tab-panel="kb-settings" hidden>
           <form id="kbSettingsForm" class="settings-form">
             {% csrf_token %}
+            <p class="settings-note">All settings here are saved by the Rust core (MySQL). Note: the legacy Django-side controls (rerank model, index format, auto-index on upload, rebuild-on-change) are display-only leftovers — the authoritative Rust equivalents are reranking on/off and index kind above.</p>
             <div class="settings-section-title">Embedding &amp; chunking</div>
             <div class="settings-grid">
               <label class="field">
@@ -355,6 +372,22 @@
               <label class="field">
                 <span class="field-label">Custom embedding model path</span>
                 <input class="field-input" id="kb_embedding_model_path" name="embedding_model_path" type="text" spellcheck="false" placeholder="Only for custom GGUF embedding model">
+              </label>
+              <label class="field">
+                <span class="field-label">Embedding model ID</span>
+                <input class="field-input" id="kb_embedding_model_id" name="embedding_model_id" type="text" spellcheck="false">
+              </label>
+              <label class="field">
+                <span class="field-label">Embedding version</span>
+                <input class="field-input" id="kb_embedding_version" name="embedding_version" type="text" spellcheck="false">
+              </label>
+              <label class="field">
+                <span class="field-label">Batch size</span>
+                <input class="field-input" id="kb_batch_size" name="batch_size" type="number" min="1" step="1">
+              </label>
+              <label class="field">
+                <span class="field-label">Index kind</span>
+                <input class="field-input" id="kb_index_kind" name="index_kind" type="text" spellcheck="false">
               </label>
               <label class="field">
                 <span class="field-label">Chunk size (characters)</span>
@@ -438,6 +471,67 @@
               <span class="settings-note" id="kbSettingsNote">Saved in database; the knowledge processing pipeline reads these values.</span>
             </div>
           </form>
+        </div>
+        <div class="panel-body tab-panel" id="tabPanelEvolution" role="tabpanel" aria-labelledby="tabEvolution" data-tab-panel="model-evolution" hidden>
+          <div class="settings-section-title">Madar-LLM v2 evolution</div>
+          <p class="settings-note">Status from the Rust core: registry history and the idle-training gate. The only writable setting here is each track's target language mix (stored in MySQL, validated by the Rust core); it steers future dataset sampling only. This panel never switches the chat model and never starts training automatically.</p>
+          <div class="settings-actions">
+            <button class="btn-secondary" type="button" id="refreshEvolutionBtn">Refresh status</button>
+            <span class="settings-note" id="evolutionNote">Not loaded yet.</span>
+          </div>
+          <div id="evolutionGates" class="settings-note">Gate status will appear here.</div>
+          <div class="settings-section-title">Target language mix per track</div>
+          <p class="settings-note">Parts-per-million for fa-AF / en / ar; the three values must sum to 1000000. Weekly (books) and nightly (experience) targets are independent. Locked dataset mixes never change retroactively.</p>
+          <form id="evolutionLangForm">
+            <div class="settings-actions">
+              <span>Weekly books</span>
+              <label>fa-AF <input id="evoWeeklyFa" type="number" min="0" max="1000000" step="1" required></label>
+              <label>en <input id="evoWeeklyEn" type="number" min="0" max="1000000" step="1" required></label>
+              <label>ar <input id="evoWeeklyAr" type="number" min="0" max="1000000" step="1" required></label>
+              <button class="btn-secondary" type="submit" data-track="weekly_books">Save weekly target</button>
+            </div>
+            <div class="settings-actions">
+              <span>Nightly experience</span>
+              <label>fa-AF <input id="evoNightlyFa" type="number" min="0" max="1000000" step="1" required></label>
+              <label>en <input id="evoNightlyEn" type="number" min="0" max="1000000" step="1" required></label>
+              <label>ar <input id="evoNightlyAr" type="number" min="0" max="1000000" step="1" required></label>
+              <button class="btn-secondary" type="submit" data-track="nightly_experience">Save nightly target</button>
+            </div>
+            <span class="settings-note" id="evolutionLangNote"></span>
+          </form>
+          <div class="settings-section-title">Evolution gate &amp; training settings</div>
+          <p class="settings-note">Persisted in MySQL and validated by the Rust core. Enabling the gate only arms it: training still starts only through the governed runner after an explicit idle check, and this panel never starts training or switches the chat model.</p>
+          <form id="evolutionScalarsForm">
+            <div class="settings-actions">
+              <label><input type="checkbox" id="evoEnabled"> Evolution enabled</label>
+            </div>
+            <div class="settings-grid">
+              <label class="field"><span class="field-label">Min idle seconds</span><input class="field-input" id="evoMinIdleSecs" type="number" min="0" max="604800" step="1"></label>
+              <label class="field"><span class="field-label">Max GPU memory used (MB)</span><input class="field-input" id="evoMaxGpuMb" type="number" min="0" max="1048576" step="1"></label>
+              <label class="field"><span class="field-label">Nightly LoRA rank</span><input class="field-input" id="evoLoraRank" type="number" min="1" max="1024" step="1"></label>
+              <label class="field"><span class="field-label">Nightly LoRA alpha</span><input class="field-input" id="evoLoraAlpha" type="number" min="1" max="4096" step="1"></label>
+              <label class="field"><span class="field-label">Nightly min new samples</span><input class="field-input" id="evoNightlyMin" type="number" min="0" max="10000000" step="1"></label>
+              <label class="field"><span class="field-label">Weekly min new samples</span><input class="field-input" id="evoWeeklyMin" type="number" min="0" max="10000000" step="1"></label>
+              <label class="field"><span class="field-label">Weekly interval seconds</span><input class="field-input" id="evoWeeklyInterval" type="number" min="0" max="2592000" step="1"></label>
+              <label class="field field-full"><span class="field-label">Base model</span><input class="field-input" id="evoBaseModel" type="text" spellcheck="false"></label>
+              <label class="field field-full"><span class="field-label">Safetensors directory</span><input class="field-input" id="evoSafetensorsDir" type="text" spellcheck="false"></label>
+              <label class="field field-full"><span class="field-label">GGUF directory</span><input class="field-input" id="evoGgufDir" type="text" spellcheck="false"></label>
+            </div>
+            <div class="settings-actions">
+              <button class="btn-secondary" type="submit">Save evolution settings</button>
+              <span class="settings-note" id="evolutionScalarsNote"></span>
+            </div>
+          </form>
+          <div class="settings-section-title">Export new samples</div>
+          <p class="settings-note">Runs only when the idle gate allows the track right now (the weekly track also enforces its interval since the last weekly export). The export lands in model_evolution/exports/&lt;track&gt;/&lt;yyyymmdd&gt;-&lt;salt&gt;/ — that directory is the job directory for run_training.py. Exporting moves the new-sample baseline forward; it never trains and never switches the chat model.</p>
+          <div class="settings-actions">
+            <button class="btn-secondary" type="button" id="exportWeeklyBtn">Export new weekly samples</button>
+            <button class="btn-secondary" type="button" id="exportNightlyBtn">Export new nightly samples</button>
+            <span class="settings-note" id="evolutionExportNote"></span>
+          </div>
+          <div id="evolutionVersions">
+            <p class="settings-note">No version history loaded yet.</p>
+          </div>
         </div>
       </section>
 

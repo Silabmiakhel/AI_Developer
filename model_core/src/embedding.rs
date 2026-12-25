@@ -20,20 +20,27 @@ pub fn tokenize(text: &str) -> Vec<String> {
     let lower = text.to_lowercase();
     let mut out = Vec::new();
     let mut cur = String::new();
+    // Technical symbol tokens survive: a letter/digit run followed by '+'
+    // or '#' (C++, C#, F#) is kept as one token instead of being dropped by
+    // the >= 2 alphanumeric rule, which used to erase "C++" entirely and
+    // make such questions unanswerable. Plain single letters stay dropped.
+    let mut flush = |cur: &mut String, out: &mut Vec<String>| {
+        if cur.is_empty() { return; }
+        let technical = cur.contains('+') || cur.contains('#');
+        if technical || (cur.chars().count() >= 2 && !STOPWORDS.contains(&cur.as_str())) {
+            out.push(std::mem::take(cur));
+        } else {
+            cur.clear();
+        }
+    };
     for ch in lower.chars() {
-        if ch.is_alphanumeric() {
+        if ch.is_alphanumeric() || ((ch == '+' || ch == '#') && !cur.is_empty()) {
             cur.push(ch);
-        } else if !cur.is_empty() {
-            if cur.chars().count() >= 2 && !STOPWORDS.contains(&cur.as_str()) {
-                out.push(std::mem::take(&mut cur));
-            } else {
-                cur.clear();
-            }
+        } else {
+            flush(&mut cur, &mut out);
         }
     }
-    if cur.chars().count() >= 2 && !STOPWORDS.contains(&cur.as_str()) {
-        out.push(cur);
-    }
+    flush(&mut cur, &mut out);
     out
 }
 
@@ -123,6 +130,22 @@ mod tests {
         assert_ne!(a, c);
         let dot: f32 = a.iter().zip(c.iter()).map(|(x, y)| x * y).sum();
         assert!(dot.abs() < 0.6, "unexpectedly similar unrelated texts: {}", dot);
+    }
+
+    #[test]
+    fn technical_symbol_tokens_survive() {
+        let t = tokenize("What is C++ and C#? sha256+");
+        assert!(t.contains(&"c++".to_string()), "{t:?}");
+        assert!(t.contains(&"c#".to_string()), "{t:?}");
+        assert!(t.contains(&"sha256+".to_string()), "{t:?}");
+        assert!(!t.contains(&"c".to_string()), "{t:?}");
+        assert!(!t.contains(&"what".to_string()), "{t:?}");
+        let fa = tokenize("چیست C++");
+        assert!(fa.contains(&"چیست".to_string()), "{fa:?}");
+        assert!(fa.contains(&"c++".to_string()), "{fa:?}");
+        // Plain single letters are still dropped (noise control unchanged).
+        assert!(tokenize("a b c").is_empty());
+        assert_eq!(tokenize("solar corona"), vec!["solar".to_string(), "corona".to_string()]);
     }
 
     #[test]

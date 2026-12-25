@@ -1,4 +1,4 @@
-﻿//! MADAR Rust model core: all model, document processing and vectorization logic.
+//! MADAR Rust model core: all model, document processing and vectorization logic.
 //! Django only proxies HTTP and renders the UI.
 
 mod kernel;
@@ -36,6 +36,20 @@ use std::time::Duration;
 
 const GROUNDING_REFUSAL: &str =
     "There is not enough information in the Knowledge Base to answer this question.";
+/// Grounding refusal in the question's language: Arabic-distinctive letters
+/// dominating -> ar; Persian-specific letters (or Arabic-script text with
+/// no Arabic-distinctive letters) -> fa-AF; otherwise English.
+fn grounded_refusal(message:&str)->&'static str{
+    let fa_specific=message.chars().filter(|c|"پچگژکی".contains(*c)).count();
+    let ar_specific=message.chars().filter(|c|"ةيؤإآئ".contains(*c)).count();
+    if ar_specific>fa_specific&&ar_specific>0{
+        "لا توجد معلومات كافية في قاعدة المعرفة للإجابة عن هذا السؤال."
+    }else if fa_specific>0||message.chars().any(|c|('\u{0600}'..='\u{06ff}').contains(&c)){
+        "در پایگاه دانش اطلاعات کافی برای پاسخ به این سؤال وجود ندارد."
+    }else{
+        GROUNDING_REFUSAL
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -169,10 +183,10 @@ fn main() {
 fn handle_client(mut stream: TcpStream, state: Arc<Mutex<AppState>>) {
     let (method, path, body, headers) = read_http_request(&mut stream).unwrap_or_default();
     let loopback = stream.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
-    let secret = if matches!(path.as_str(), "/deputy/evidence-cycle" | "/deputy/kb-cycle" | "/deputy/kb-multi-cycle" | "/api/deputy/admin" | "/api/deputy/admin/") {
+    let secret = if matches!(path.as_str(), "/deputy/evidence-cycle" | "/deputy/kb-cycle" | "/deputy/kb-multi-cycle" | "/deputy/settings" | "/api/deputy/admin" | "/api/deputy/admin/") {
         std::env::var("MADAR_DEPUTY_ADMIN_TOKEN").unwrap_or_default()
     } else { String::new() };
-    let kb_db = if matches!(path.as_str(), "/deputy/kb-cycle" | "/deputy/kb-multi-cycle" | "/api/deputy/admin" | "/api/deputy/admin/") { Some(Arc::clone(&state.lock().unwrap().db)) } else { None };
+    let kb_db = if matches!(path.as_str(), "/deputy/settings" | "/deputy/kb-cycle" | "/deputy/kb-multi-cycle" | "/api/deputy/admin" | "/api/deputy/admin/") { Some(Arc::clone(&state.lock().unwrap().db)) } else { None };
     let deputy_response = if kb_db.is_some() {
         http::deputy_route_with_db(&method,&path,&body,&headers,loopback,&secret,kb_db.as_deref())
     } else { http::deputy_route(&method,&path,&body,&headers,loopback,&secret) };
@@ -189,6 +203,22 @@ fn json_ct() -> String { "application/json; charset=utf-8".into() }
 
 fn err_json(status: &str, msg: &str) -> (String, String, String) {
     (status.into(), json_ct(), format!("{{\"error\":{}}}", json_string(msg)))
+}
+
+fn model_registry_row_json(r: &crate::mysql::ModelRegistryRow) -> String {
+    let opt_str = |v: &Option<String>| v.as_ref().map(|s| json_string(s)).unwrap_or_else(|| "null".into());
+    let opt_num = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_else(|| "null".into());
+    let opt_score = |v: Option<u32>| v.map(|n| n.to_string()).unwrap_or_else(|| "null".into());
+    format!(
+        "{{\"version_tag\":{},\"track\":{},\"base_model\":{},\"parent_version_tag\":{},\"weights_path\":{},\"gguf_path\":{},\"dataset_digest\":{},\"sample_count\":{},\"lang_mix\":{},\"weights_sha256\":{},\"gguf_sha256\":{},\"weights_bytes\":{},\"gguf_bytes\":{},\"eval_score_ppm\":{},\"reasoning_score_ppm\":{},\"eval_by_lang\":{{\"fa-AF\":{},\"en\":{},\"ar\":{}}},\"reasoning_by_lang\":{{\"fa-AF\":{},\"en\":{},\"ar\":{}}},\"evaluator_id\":{},\"eval_set_digest\":{},\"status\":{},\"created_at\":{},\"activated_at\":{}}}",
+        json_string(&r.version_tag), json_string(&r.track), json_string(&r.base_model), opt_str(&r.parent_version_tag),
+        json_string(&r.weights_path), json_string(&r.gguf_path), json_string(&r.dataset_digest), r.sample_count, r.lang_mix_json,
+        opt_str(&r.weights_sha256), opt_str(&r.gguf_sha256), opt_num(r.weights_bytes), opt_num(r.gguf_bytes),
+        opt_score(r.eval_score_ppm), opt_score(r.reasoning_score_ppm),
+        opt_score(r.eval_fa_ppm.map(u64::from)), opt_score(r.eval_en_ppm.map(u64::from)), opt_score(r.eval_ar_ppm.map(u64::from)),
+        opt_score(r.reasoning_fa_ppm.map(u64::from)), opt_score(r.reasoning_en_ppm.map(u64::from)), opt_score(r.reasoning_ar_ppm.map(u64::from)),
+        opt_str(&r.evaluator_id), opt_str(&r.eval_set_digest), json_string(&r.status), json_string(&r.created_at), opt_str(&r.activated_at)
+    )
 }
 
 fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) -> (String, String, String) {
@@ -219,6 +249,248 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
             }
         }
         ("GET", "/kernel/status") => ("200 OK".into(), ct, kernel::status_json()),
+        // Madar-LLM v2 evolution status (read-only; OPT-16.3). Token-gated like
+        // the benchmark route; never switches the chat model and never starts
+        // training — the Django panel is staff-gated on top of this token.
+        ("POST", "/model-evolution/status") => {
+            let secret = std::env::var("MADAR_EVOLUTION_ADMIN_TOKEN").unwrap_or_default();
+            if secret.len() < 32 {
+                return err_json("503 Service Unavailable", "Evolution admin token is not configured");
+            }
+            let Some(root) = Json::parse(&body_str) else { return err_json("400 Bad Request", "Invalid JSON"); };
+            if root.get_str("token") != Some(secret.as_str()) {
+                return err_json("403 Forbidden", "Evolution authorization required");
+            }
+            if !matches!(root.get_str("action"), None | Some("status")) {
+                return err_json("400 Bad Request", "Unknown action");
+            }
+            let (config, config_error) = match db.evolution_config() {
+                Ok(c) => (c, None),
+                Err(e) => (crate::model_evolution::IdleEvolutionConfig::default(), Some(e)),
+            };
+            let gpu = resource_metrics::gpu_memory();
+            let make_gate = |track: crate::model_evolution::Track| {
+                let inputs = crate::model_evolution::EvolutionGateInputs {
+                    active_chats: kernel::scheduler::active_chats(),
+                    idle_secs: kernel::scheduler::idle_secs(),
+                    last_activity_unix: kernel::scheduler::last_activity_unix(),
+                    new_samples: db.count_evolution_new_samples(track).unwrap_or(0),
+                    gpu_mem_used_mb: gpu.map(|(used, _)| used),
+                    gpu_mem_total_mb: gpu.map(|(_, total)| total),
+                };
+                crate::model_evolution::evaluate_gate(&config, track, inputs).json()
+            };
+            let weekly_gate = make_gate(crate::model_evolution::Track::WeeklyBooks);
+            let nightly_gate = make_gate(crate::model_evolution::Track::NightlyExperience);
+            match db.list_model_versions(100) {
+                Ok(rows) => {
+                    let active_json = |track: &str| rows.iter()
+                        .find(|r| r.status == "active" && r.track == track)
+                        .map(|r| json_string(&r.version_tag))
+                        .unwrap_or_else(|| "null".into());
+                    let versions = rows.iter().map(model_registry_row_json).collect::<Vec<_>>().join(",");
+                    let config_error_json = config_error.as_ref().map(|e| json_string(e)).unwrap_or_else(|| "null".into());
+                    ("200 OK".into(), ct, format!(
+                        "{{\"ok\":true,\"generated_at_unix\":{},\"config\":{},\"config_error\":{},\"active\":{{\"weekly_books\":{},\"nightly_experience\":{}}},\"gates\":{{\"weekly_books\":{},\"nightly_experience\":{}}},\"versions\":[{}],\"chat_model_switch\":\"manual_only\"}}",
+                        kernel::scheduler::unix_now_secs(), config.json(), config_error_json,
+                        active_json("weekly_books"), active_json("nightly_experience"), weekly_gate, nightly_gate, versions))
+                }
+                Err(e) => err_json("500 Internal Server Error", &e),
+            }
+        }
+        // Per-track target language mix (master plan section 33): staff-only
+        // (token-gated here, staff-gated in the Django proxy), persisted in
+        // MySQL KV and validated in Rust before any write. This changes only
+        // future dataset sampling targets; locked dataset mixes never change.
+        ("POST", "/model-evolution/settings") => {
+            let secret = std::env::var("MADAR_EVOLUTION_ADMIN_TOKEN").unwrap_or_default();
+            if secret.len() < 32 {
+                return err_json("503 Service Unavailable", "Evolution admin token is not configured");
+            }
+            let Some(root) = Json::parse(&body_str) else { return err_json("400 Bad Request", "Invalid JSON"); };
+            if root.get_str("token") != Some(secret.as_str()) {
+                return err_json("403 Forbidden", "Evolution authorization required");
+            }
+            // One request may carry a per-track language-mix update and/or
+            // scalar gate settings; every present field is validated BEFORE
+            // any write, so a bad request never partially lands in MySQL.
+            let ppm = |key: &str| root.get(key).and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite() && v.fract() == 0.0 && *v >= 0.0 && *v <= 1_000_000.0)
+                .map(|v| v as u32);
+            let has_mix = root.get_str("track").is_some()
+                || root.get("lang_fa_af_ppm").is_some() || root.get("lang_en_ppm").is_some() || root.get("lang_ar_ppm").is_some();
+            let mut mix_update: Option<(crate::model_evolution::Track, crate::model_evolution::LanguageMix)> = None;
+            if has_mix {
+                let track = root.get_str("track").and_then(crate::model_evolution::Track::from_label);
+                let Some(track) = track else {
+                    return err_json("400 Bad Request", "track and integer ppm values 0..1000000 required");
+                };
+                let (Some(fa_af_ppm), Some(en_ppm), Some(ar_ppm)) =
+                    (ppm("lang_fa_af_ppm"), ppm("lang_en_ppm"), ppm("lang_ar_ppm")) else {
+                    return err_json("400 Bad Request", "track and integer ppm values 0..1000000 required");
+                };
+                let mix = crate::model_evolution::LanguageMix { fa_af_ppm, en_ppm, ar_ppm };
+                if !mix.validate() {
+                    return err_json("400 Bad Request", "language target must sum to 1000000 ppm");
+                }
+                mix_update = Some((track, mix));
+            }
+            let mut entries: Vec<(String, String)> = Vec::new();
+            if root.get("enabled").is_some() {
+                let Some(enabled) = root.get_bool("enabled") else {
+                    return err_json("400 Bad Request", "enabled must be a boolean");
+                };
+                entries.push(("evolution.enabled".into(), if enabled { "1" } else { "0" }.into()));
+            }
+            let ranged = |key: &str, min: u64, max: u64| -> Option<Result<u64, String>> {
+                root.get(key).and_then(|v| v.as_f64()).map(|v| {
+                    if v.is_finite() && v.fract() == 0.0 && v >= min as f64 && v <= max as f64 {
+                        Ok(v as u64)
+                    } else { Err(format!("{key} out of range")) }
+                })
+            };
+            for (key, min, max) in [
+                ("min_idle_secs", 0u64, 604800u64),
+                ("max_gpu_mem_used_mb", 0, 1048576),
+                ("nightly_lora_rank", 1, 1024),
+                ("nightly_lora_alpha", 1, 4096),
+                ("nightly_min_samples", 0, 10000000),
+                ("weekly_min_samples", 0, 10000000),
+                ("weekly_interval_secs", 0, 2592000),
+            ] {
+                if root.get(key).is_some() {
+                    // Present but unparsable/out-of-range is a hard error:
+                    // a mistyped setting must never be silently ignored.
+                    match ranged(key, min, max) {
+                        Some(Ok(value)) => entries.push((format!("evolution.{key}"), value.to_string())),
+                        _ => return err_json("400 Bad Request", &format!("{key} out of range")),
+                    }
+                }
+            }
+            for key in ["safetensors_dir", "gguf_dir", "base_model"] {
+                if let Some(raw) = root.get_str(key) {
+                    let value = raw.trim();
+                    if value.is_empty() || value.chars().count() > 1000 || value.chars().any(char::is_control) {
+                        return err_json("400 Bad Request", &format!("invalid {key}"));
+                    }
+                    if key == "base_model" && !value.starts_with("Qwen/") {
+                        return err_json("400 Bad Request", "base_model must be a Qwen/ model id");
+                    }
+                    entries.push((format!("evolution.{key}"), value.to_owned()));
+                } else if root.get(key).is_some() {
+                    return err_json("400 Bad Request", &format!("invalid {key}"));
+                }
+            }
+            if mix_update.is_none() && entries.is_empty() {
+                return err_json("400 Bad Request", "no settings fields provided");
+            }
+            if let Some((track, mix)) = mix_update {
+                if let Err(e) = db.set_evolution_language_target(track, mix) {
+                    return err_json("500 Internal Server Error", &e);
+                }
+            }
+            if !entries.is_empty() {
+                if let Err(e) = db.set_evolution_settings(&entries) {
+                    return err_json("500 Internal Server Error", &e);
+                }
+            }
+            match db.evolution_config() {
+                Ok(config) => ("200 OK".into(), ct, format!("{{\"ok\":true,\"config\":{}}}", config.json())),
+                Err(e) => err_json("500 Internal Server Error", &e),
+            }
+        }
+        // Governed export of NEW samples: the only production path into a
+        // training job directory. The idle gate is re-evaluated live and the
+        // export refuses (409) unless it allows this track right now; the
+        // weekly track additionally enforces `weekly_interval_secs` since
+        // the last successful weekly export. The job lands in
+        // model_evolution/exports/<track>/<yyyymmdd>-<salt>/ (repo-relative),
+        // exactly the <job_dir> the training runner consumes.
+        ("POST", "/model-evolution/export") => {
+            let secret = std::env::var("MADAR_EVOLUTION_ADMIN_TOKEN").unwrap_or_default();
+            if secret.len() < 32 {
+                return err_json("503 Service Unavailable", "Evolution admin token is not configured");
+            }
+            let Some(root) = Json::parse(&body_str) else { return err_json("400 Bad Request", "Invalid JSON"); };
+            if root.get_str("token") != Some(secret.as_str()) {
+                return err_json("403 Forbidden", "Evolution authorization required");
+            }
+            let Some(track) = root.get_str("track").and_then(crate::model_evolution::Track::from_label) else {
+                return err_json("400 Bad Request", "Unknown track");
+            };
+            let config = match db.evolution_config() {
+                Ok(c) => c,
+                Err(e) => return err_json("500 Internal Server Error", &e),
+            };
+            let gpu = resource_metrics::gpu_memory();
+            let inputs = crate::model_evolution::EvolutionGateInputs {
+                active_chats: kernel::scheduler::active_chats(),
+                idle_secs: kernel::scheduler::idle_secs(),
+                last_activity_unix: kernel::scheduler::last_activity_unix(),
+                new_samples: db.count_evolution_new_samples(track).unwrap_or(0),
+                gpu_mem_used_mb: gpu.map(|(used, _)| used),
+                gpu_mem_total_mb: gpu.map(|(_, total)| total),
+            };
+            let gate = crate::model_evolution::evaluate_gate(&config, track, inputs);
+            let now = kernel::scheduler::unix_now_secs();
+            if !gate.allowed {
+                return ("409 Conflict".into(), ct, format!("{{\"ok\":false,\"error\":\"gate_not_allowed\",\"gate\":{}}}", gate.json()));
+            }
+            if track == crate::model_evolution::Track::WeeklyBooks && config.weekly_interval_secs > 0 {
+                let last_key = "evolution.weekly_books.last_export_unix";
+                let last: u64 = match db.get_setting(last_key) {
+                    Ok(None) => 0,
+                    Ok(Some(v)) => match v.trim().parse() {
+                        Ok(parsed) => parsed,
+                        Err(_) => return err_json("500 Internal Server Error", "invalid weekly export timestamp setting"),
+                    },
+                    Err(e) => return err_json("500 Internal Server Error", &e),
+                };
+                if last > 0 && now.saturating_sub(last) < config.weekly_interval_secs {
+                    let retry_after = config.weekly_interval_secs - now.saturating_sub(last);
+                    return ("409 Conflict".into(), ct, format!("{{\"ok\":false,\"error\":\"weekly_interval_not_elapsed\",\"retry_after_secs\":{},\"gate\":{}}}", retry_after, gate.json()));
+                }
+            }
+            let seq_key = format!("evolution.{}.export_seq", track.label());
+            let salt: u64 = match db.get_setting(&seq_key) {
+                Ok(None) => 0,
+                Ok(Some(v)) => match v.trim().parse() {
+                    Ok(parsed) => parsed,
+                    Err(_) => return err_json("500 Internal Server Error", "invalid evolution export sequence"),
+                },
+                Err(e) => return err_json("500 Internal Server Error", &e),
+            };
+            let rel_dir = format!("model_evolution/exports/{}/{}-{}", track.label(), crate::model_evolution::yyyymmdd_from_unix(now), salt);
+            let abs_dir = project_root().join(&rel_dir);
+            if abs_dir.exists() {
+                return err_json("409 Conflict", "export directory already exists for this rotation; retry");
+            }
+            if let Some(parent) = abs_dir.parent() {
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    return err_json("500 Internal Server Error", &e.to_string());
+                }
+            }
+            let stats = match track {
+                crate::model_evolution::Track::WeeklyBooks => db.export_weekly_books_dataset(&abs_dir),
+                crate::model_evolution::Track::NightlyExperience => db.export_nightly_experience_dataset(&abs_dir),
+            };
+            let stats = match stats {
+                Ok(s) => s,
+                Err(e) => return err_json("500 Internal Server Error", &e),
+            };
+            if track == crate::model_evolution::Track::WeeklyBooks {
+                if let Err(e) = db.set_setting("evolution.weekly_books.last_export_unix", &now.to_string()) {
+                    return err_json("500 Internal Server Error", &format!("export written but weekly timestamp update failed: {e}"));
+                }
+            }
+            let langs_json = stats.languages.iter().map(|(k, v)| format!("{}:{}", json_string(k), v)).collect::<Vec<_>>().join(",");
+            ("200 OK".into(), ct, format!(
+                "{{\"ok\":true,\"track\":{},\"job_dir\":{},\"exported_at_unix\":{},\"gate\":{},\"stats\":{{\"sample_count\":{},\"train_count\":{},\"eval_count\":{},\"reasoning_count\":{},\"skipped_groups\":{},\"skipped_rows\":{},\"target_lang_mix\":{},\"languages\":{{{}}},\"sha256\":{}}}}}",
+                json_string(track.label()), json_string(&rel_dir), now, gate.json(),
+                stats.sample_count, stats.train_count, stats.eval_count, stats.reasoning_count,
+                stats.skipped_groups, stats.skipped_rows, stats.target_lang_mix.json(), langs_json,
+                json_string(&stats.sha256)))
+        }
         ("GET", "/fast-aq/index-status") => {
             let (exact_entries, exact_hits, exact_misses) = fast_aq_exact::stats();
             let (snapshot_hits, snapshot_errors) = fast_aq_index::snapshot_stats();
@@ -317,7 +589,7 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
         }
 
         // ---------- KB settings (Model Panel -> Knowledge Base Settings) ----------
-        ("GET", "/deputy/settings") => ("200 OK".into(), ct, deputy::settings_json()),
+        ("GET", "/deputy/settings") => ("200 OK".into(), ct, deputy::settings_json(Some(state.lock().unwrap().db.as_ref()))),
         ("GET", "/kb/settings") => {
             let _transition=match kb.embedding_transition.read(){Ok(g)=>g,Err(_)=>return err_json("500 Internal Server Error","embedding transition poisoned")};
             let s = kb.settings.read().unwrap();
@@ -529,7 +801,7 @@ fn route_chat(body: &str, state: &Arc<Mutex<AppState>>) -> (String, String, Stri
     let sources:Vec<_>=sources.into_iter().enumerate().filter(|(i,_)|packet.allowed.contains(&(i+1))).map(|(_,s)|s).collect();
     kernel::observe_evidence(source_count,context.len(),structural_signal,retrieval_start.elapsed().as_micros().min(u64::MAX as u128) as u64);
     if grounded && context.is_empty(){
-        return ("200 OK".into(),ct,format!("{{\"ok\":true,\"reply\":{},\"refusal\":true,\"grounded\":true,\"sources\":[],\"public_sources\":[]}}",json_string(GROUNDING_REFUSAL)));
+        return ("200 OK".into(),ct,format!("{{\"ok\":true,\"reply\":{},\"refusal\":true,\"grounded\":true,\"sources\":[],\"public_sources\":[]}}",json_string(grounded_refusal(&message))));
     }
     if let Err(e)=ensure_ready(state){return err_json("503 Service Unavailable",&e);}
     match call_llama_chat(&settings, &model_message, &context, grounded) {
@@ -538,14 +810,23 @@ fn route_chat(body: &str, state: &Arc<Mutex<AppState>>) -> (String, String, Stri
             let allowed = packet.allowed;
             let verifier_addr = std::env::var("MADAR_OUTPUT_VERIFIER_ADDR").unwrap_or_default();
             let generator_addr = format!("{}:{}", settings.llama_host, settings.llama_port);
+            let verifier_configured = !verifier_addr.trim().is_empty() && verifier_addr != generator_addr;
             let accepted = grounded && req.get("sources").is_none() && req.get("context").is_none()
-                && !verifier_addr.trim().is_empty() && verifier_addr != generator_addr
+                && verifier_configured
                 && output_validation::verify(&verifier_addr, &message, &reply, &context, &allowed);
             if !accepted {
-                let _ = db.insert_log(None, "output_validation_rejected", Some("Evidence verification failed or verifier unavailable"));
+                // Distinguish a missing/unconfigured verifier (an operator
+                // configuration problem that would hide behind every refusal)
+                // from a genuinely rejected answer, in log and response.
+                let (validation_kind, reason) = if !verifier_configured {
+                    ("unavailable", "Evidence verifier unavailable (MADAR_OUTPUT_VERIFIER_ADDR)")
+                } else {
+                    ("rejected", "Evidence verification failed")
+                };
+                let _ = db.insert_log(None, "output_validation_rejected", Some(reason));
                 return ("200 OK".into(), ct, format!(
-                    "{{\"ok\":true,\"reply\":{},\"refusal\":true,\"grounded\":true,\"sources\":0,\"public_sources\":[],\"validation\":\"rejected\"}}",
-                    json_string(GROUNDING_REFUSAL)));
+                    "{{\"ok\":true,\"reply\":{},\"refusal\":true,\"grounded\":true,\"sources\":0,\"public_sources\":[],\"validation\":{}}}",
+                    json_string(grounded_refusal(&message)), json_string(validation_kind)));
             }
             let _ = db.insert_log(None, "output_validation_passed", None);
             let pub_json: Vec<String> = sources.iter().map(|s| json_of(s)).collect();
@@ -945,6 +1226,13 @@ fn semantic_fast_aq(message: &str, db: &Mysql, state: &Arc<Mutex<AppState>>) -> 
     db.fast_aq_candidate(&question).ok().flatten()
 }
 
+#[test]
+fn grounded_refusal_matches_question_language(){
+    assert_eq!(grounded_refusal("What is C++?"), GROUNDING_REFUSAL);
+    assert!(grounded_refusal("چیست C++").starts_with("در پایگاه دانش"));
+    assert!(grounded_refusal("ما هي لغة C++؟").starts_with("لا توجد معلومات"));
+    assert_eq!(grounded_refusal(""), GROUNDING_REFUSAL);
+}
 #[test]
 fn opt15_1_legacy_settings_and_timeout_bounds(){
     let s=Settings::from_json_or_defaults(r#"{"ctx_size":4096}"#);

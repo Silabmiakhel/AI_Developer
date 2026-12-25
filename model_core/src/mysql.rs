@@ -1,4 +1,4 @@
-﻿//! MySQL metadata store for the MADAR Knowledge Base vectorization layer.
+//! MySQL metadata store for the MADAR Knowledge Base vectorization layer.
 //!
 //! MySQL is the canonical store (books, chunks, vectors, indexes, settings, logs);
 //! FAISS (see src/faiss.rs) provides fast similarity search over the vectors.
@@ -63,10 +63,17 @@ CREATE TABLE IF NOT EXISTS model_registry (
  weights_path VARCHAR(1000) NOT NULL, gguf_path VARCHAR(1000) NOT NULL,
  dataset_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  sample_count BIGINT UNSIGNED NOT NULL, lang_mix_json JSON NOT NULL,
+ weights_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+ gguf_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+ weights_bytes BIGINT UNSIGNED NULL, gguf_bytes BIGINT UNSIGNED NULL,
  eval_score_ppm INT UNSIGNED NULL, reasoning_score_ppm INT UNSIGNED NULL,
+ eval_fa_ppm INT UNSIGNED NULL, eval_en_ppm INT UNSIGNED NULL, eval_ar_ppm INT UNSIGNED NULL,
+ reasoning_fa_ppm INT UNSIGNED NULL, reasoning_en_ppm INT UNSIGNED NULL, reasoning_ar_ppm INT UNSIGNED NULL,
+ evaluator_id VARCHAR(191) NULL, eval_set_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+ heartbeat_at TIMESTAMP(6) NULL, failure_reason VARCHAR(500) NULL,
  status ENUM('training','evaluating','active','rolled_back','rejected') NOT NULL DEFAULT 'training',
  created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6), activated_at TIMESTAMP(6) NULL,
- active_slot TINYINT GENERATED ALWAYS AS (CASE WHEN status='active' THEN 1 ELSE NULL END) STORED,
+ active_slot TINYINT GENERATED ALWAYS AS (CASE WHEN status='active' AND track='weekly_books' THEN 1 WHEN status='active' AND track='nightly_experience' THEN 2 ELSE NULL END) STORED,
  UNIQUE KEY uq_model_registry_active(active_slot),
  FOREIGN KEY (parent_version_tag) REFERENCES model_registry(version_tag)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -154,6 +161,7 @@ CREATE TABLE IF NOT EXISTS fast_aq_entries (
     language VARCHAR(16) NOT NULL,
     status VARCHAR(32) NOT NULL DEFAULT 'draft',
     evidence_json JSON NOT NULL,
+    reasoning_path TEXT NULL,
     approved_by VARCHAR(255) NULL,
     approved_at TIMESTAMP NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -326,6 +334,33 @@ impl Mysql {
             conn.exec_drop(stmt, ()).map_err(|e| format!("schema: {}", e))?;
         }
         migrate_skill_lifecycle(&mut conn)?;
+        // Madar-LLM v2 registry migration (Step 2): per-track active slot,
+        // artifact integrity, per-language evaluation provenance, heartbeat.
+        for (column,definition) in [
+            ("weights_sha256","CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL"),
+            ("gguf_sha256","CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL"),
+            ("weights_bytes","BIGINT UNSIGNED NULL"),
+            ("gguf_bytes","BIGINT UNSIGNED NULL"),
+            ("eval_fa_ppm","INT UNSIGNED NULL"),("eval_en_ppm","INT UNSIGNED NULL"),("eval_ar_ppm","INT UNSIGNED NULL"),
+            ("reasoning_fa_ppm","INT UNSIGNED NULL"),("reasoning_en_ppm","INT UNSIGNED NULL"),("reasoning_ar_ppm","INT UNSIGNED NULL"),
+            ("evaluator_id","VARCHAR(191) NULL"),
+            ("eval_set_digest","CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL"),
+            ("heartbeat_at","TIMESTAMP(6) NULL"),
+            ("failure_reason","VARCHAR(500) NULL"),
+        ]{
+            let exists:Option<u64>=conn.query_first("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='model_registry' AND COLUMN_NAME=?",&(column,)).map_err(|e|e.to_string())?;
+            if exists==Some(0){
+                conn.query_drop(format!("ALTER TABLE model_registry ADD COLUMN {column} {definition}")).map_err(|e|e.to_string())?;
+            }
+        }
+        let generation:Option<String>=conn.query_first("SELECT GENERATION_EXPRESSION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='model_registry' AND COLUMN_NAME='active_slot'").map_err(|e|e.to_string())?;
+        if !generation.as_deref().unwrap_or("").contains("nightly_experience"){
+            conn.query_drop("ALTER TABLE model_registry MODIFY COLUMN active_slot TINYINT GENERATED ALWAYS AS (CASE WHEN status='active' AND track='weekly_books' THEN 1 WHEN status='active' AND track='nightly_experience' THEN 2 ELSE NULL END) STORED").map_err(|e|e.to_string())?;
+        }
+        let reasoning_col:Option<u64>=conn.query_first("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='fast_aq_entries' AND COLUMN_NAME='reasoning_path'").map_err(|e|e.to_string())?;
+        if reasoning_col==Some(0){
+            conn.query_drop("ALTER TABLE fast_aq_entries ADD COLUMN reasoning_path TEXT NULL").map_err(|e|e.to_string())?;
+        }
         let fulltext:Option<u64>=conn.query_first("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='knowledge_chunks' AND INDEX_NAME='idx_knowledge_chunks_fulltext'").map_err(|e|e.to_string())?;
         if fulltext==Some(0){
             conn.query_drop("ALTER TABLE knowledge_chunks ADD FULLTEXT INDEX idx_knowledge_chunks_fulltext (text)").map_err(|e|e.to_string())?;
@@ -1124,7 +1159,7 @@ mod opt08_2_mysql_integration {
         assert_eq!(after.get_u64("snapshot_edges"),Some(3));
         assert_eq!(after.get_u64("policy_version"),Some(policy));
         assert_eq!(after.get_bool("live_routing"),Some(false));
-        let deputy = crate::json::Json::parse(&crate::deputy::settings_json()).unwrap();
+        let deputy = crate::json::Json::parse(&crate::deputy::settings_json(None)).unwrap();
         let settings = deputy.get("settings").unwrap();
         assert_eq!(settings.get_bool("automatic_learning"),Some(false));
         assert_eq!(settings.get_bool("weight_training"),Some(false));
@@ -1886,6 +1921,30 @@ impl crate::retrieval::SemanticCandidateRetriever for MysqlLexicalHybridRetrieve
                 candidates.push(RetrievalCandidate{chunk_id,book_id,score_ppm:0,lexical_rank:Some(i as u32+1),vector_rank:None,backend:"mysql_fulltext"});
             }
         }
+        // Exact technical-token branch: FULLTEXT cannot see symbol tokens
+        // such as "c++" (MySQL drops '+' and sub-3-char words), so a query
+        // naming such a symbol ("چیست C++؟") would never produce lexical
+        // candidates. Literal substring search makes those chunks
+        // candidates; the caller's lexical gate still decides relevance.
+        // Ranks continue after FULLTEXT ranks and stay within the RRF cap.
+        let tech_tokens:Vec<String>=crate::embedding::tokenize(&q.text).into_iter()
+            .filter(|t|t.contains('+')||t.contains('#')).collect();
+        if !tech_tokens.is_empty(){
+            let mut next_rank=candidates.iter().filter(|c|c.lexical_rank.is_some()).count() as u32+1;
+            for token in &tech_tokens{
+                if next_rank>50{break;}
+                let escaped=token.replace('!',"!!").replace('%',"!%").replace('_',"!_");
+                let pattern=format!("%{escaped}%");
+                let sql=format!("SELECT k.id,b.id FROM knowledge_chunks k JOIN knowledge_books b ON b.id=k.book_id WHERE b.is_active=TRUE AND b.status='indexed' AND BINARY b.id IN ({}) AND k.text LIKE ? ESCAPE '!' ORDER BY BINARY b.id,BINARY k.id LIMIT 50",placeholders);
+                let mut params=allowed.clone();params.push(mysql::Value::from(pattern.as_str()));
+                let rows:Vec<(String,String)>=tx.exec(sql,mysql::Params::Positional(params)).map_err(|e|e.to_string())?;
+                for (chunk_id,book_id) in rows{
+                    if next_rank>50{break;}
+                    candidates.push(RetrievalCandidate{chunk_id,book_id,score_ppm:0,lexical_rank:Some(next_rank),vector_rank:None,backend:"mysql_exact_token"});
+                    next_rank+=1;
+                }
+            }
+        }
         if !q.vector_ranked_chunk_ids.is_empty(){
             let sql=format!("SELECT k.id,b.id FROM knowledge_chunks k JOIN knowledge_books b ON b.id=k.book_id WHERE b.is_active=TRUE AND b.status='indexed' AND BINARY b.id IN ({}) AND BINARY k.id IN ({}) LIMIT {}",placeholders,vec!["?";q.vector_ranked_chunk_ids.len()].join(","),MAX_TOP_K);
             let mut params=allowed;params.extend(q.vector_ranked_chunk_ids.iter().map(|s|mysql::Value::from(s.as_str())));
@@ -2141,80 +2200,282 @@ where F:FnOnce(std::sync::Arc<Mysql>){
     if let Err(payload)=outcome{std::panic::resume_unwind(payload);}
 }
 
+/// One `model_registry` row as exposed by the read-only status endpoint.
+#[derive(Clone,Debug)]
+pub struct ModelRegistryRow{
+    pub version_tag:String,pub track:String,pub base_model:String,pub parent_version_tag:Option<String>,
+    pub weights_path:String,pub gguf_path:String,pub dataset_digest:String,pub sample_count:u64,pub lang_mix_json:String,
+    pub weights_sha256:Option<String>,pub gguf_sha256:Option<String>,pub weights_bytes:Option<u64>,pub gguf_bytes:Option<u64>,
+    pub eval_score_ppm:Option<u32>,pub reasoning_score_ppm:Option<u32>,
+    pub eval_fa_ppm:Option<u32>,pub eval_en_ppm:Option<u32>,pub eval_ar_ppm:Option<u32>,
+    pub reasoning_fa_ppm:Option<u32>,pub reasoning_en_ppm:Option<u32>,pub reasoning_ar_ppm:Option<u32>,
+    pub evaluator_id:Option<String>,pub eval_set_digest:Option<String>,
+    pub status:String,pub created_at:String,pub activated_at:Option<String>,
+}
+fn resolve_artifact_path(p:&str)->std::path::PathBuf{
+    let path=std::path::PathBuf::from(p);
+    if path.is_absolute()||path.exists(){path}else{crate::project_root().join(path)}
+}
+fn verify_artifact_pair(weights_path:&str,gguf_path:&str,weights_sha256:&str,gguf_sha256:&str,weights_bytes:u64,gguf_bytes:u64)->Result<(),String>{
+    crate::model_evolution::verify_artifact_file(&resolve_artifact_path(weights_path),weights_sha256,weights_bytes)?;
+    crate::model_evolution::verify_artifact_file(&resolve_artifact_path(gguf_path),gguf_sha256,gguf_bytes)
+}
+fn scored_evaluation(global:crate::model_evolution::QualityScores,eval_fa:Option<u32>,eval_en:Option<u32>,eval_ar:Option<u32>,reasoning_fa:Option<u32>,reasoning_en:Option<u32>,reasoning_ar:Option<u32>)->crate::model_evolution::ScoredEvaluation{
+    use crate::model_evolution::{LanguageScores,ScoredEvaluation};
+    let lang=|fa:Option<u32>,en:Option<u32>,ar:Option<u32>|match (fa,en,ar){
+        (Some(fa_af_ppm),Some(en_ppm),Some(ar_ppm))=>Some(LanguageScores{fa_af_ppm,en_ppm,ar_ppm}),
+        _=>None,
+    };
+    ScoredEvaluation{global,eval_by_lang:lang(eval_fa,eval_en,eval_ar),reasoning_by_lang:lang(reasoning_fa,reasoning_en,reasoning_ar)}
+}
+
 impl Mysql{
     pub(crate) fn register_model_version(&self,v:&crate::model_evolution::ModelVersion)->Result<(),String>{
         if !v.validate(){return Err("invalid model registry metadata".into());}
-        self.conn()?.exec_drop("INSERT INTO model_registry (version_tag,track,base_model,parent_version_tag,weights_path,gguf_path,dataset_digest,sample_count,lang_mix_json,status) VALUES (?,?,?,?,?,?,?,?,?,'training')",
-            (&v.version_tag,v.track.label(),&v.base_model,&v.parent_version_tag,&v.weights_path,&v.gguf_path,&v.dataset_digest,v.sample_count,v.lang_mix.json())).map_err(|e|e.to_string())
+        // Step 2, R2: a version whose weight/GGUF files do not exist (or whose
+        // size/hash differs from the record) is never entered into the registry.
+        verify_artifact_pair(&v.weights_path,&v.gguf_path,&v.weights_sha256,&v.gguf_sha256,v.weights_bytes,v.gguf_bytes)?;
+        self.conn()?.exec_drop("INSERT INTO model_registry (version_tag,track,base_model,parent_version_tag,weights_path,gguf_path,dataset_digest,sample_count,lang_mix_json,weights_sha256,gguf_sha256,weights_bytes,gguf_bytes,status,heartbeat_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'training',CURRENT_TIMESTAMP(6))",
+            (&v.version_tag,v.track.label(),&v.base_model,&v.parent_version_tag,&v.weights_path,&v.gguf_path,&v.dataset_digest,v.sample_count,v.lang_mix.json(),&v.weights_sha256,&v.gguf_sha256,v.weights_bytes,v.gguf_bytes)).map_err(|e|e.to_string())
     }
-    pub(crate) fn record_model_evaluation(&self,tag:&str,s:crate::model_evolution::QualityScores)->Result<(),String>{
-        if !crate::model_evolution::valid_version_tag(tag)||!s.valid(){return Err("invalid evaluation".into());}
+    /// Register with digest/sample-count/language-mix locked to a real export
+    /// (Step 2, R5): caller claims that disagree with `DatasetStats` cannot land.
+    pub(crate) fn register_model_version_for_dataset(&self,v:&crate::model_evolution::ModelVersion,stats:&crate::model_evolution::DatasetStats)->Result<(),String>{
+        let mut locked=v.clone();
+        locked.lock_to_dataset(stats)?;
+        if !locked.validate(){return Err("invalid model registry metadata".into());}
+        self.register_model_version(&locked)
+    }
+    /// Next `madar-vNNN-<date>` tag from the registry contents (Step 2, R6).
+    pub(crate) fn allocate_model_version_tag(&self,yyyymmdd:&str)->Result<String,String>{
+        let tags:Vec<String>=self.conn()?.query("SELECT version_tag FROM model_registry ORDER BY BINARY version_tag").map_err(|e|e.to_string())?;
+        let seq=crate::model_evolution::next_version_seq(&tags).ok_or("version sequence exhausted")?;
+        crate::model_evolution::build_madar_version_tag(seq,yyyymmdd).map_err(|e|e.to_string())
+    }
+    pub(crate) fn record_model_evaluation(&self,tag:&str,ev:&crate::model_evolution::ModelEvaluation)->Result<(),String>{
+        if !crate::model_evolution::valid_version_tag(tag)||!ev.valid(){return Err("invalid evaluation".into());}
+        let s=ev.scores;
         let mut conn=self.conn()?;
-        conn.exec_drop("UPDATE model_registry SET status='evaluating',eval_score_ppm=?,reasoning_score_ppm=? WHERE version_tag=? AND status='training'",(s.eval,s.reasoning,tag)).map_err(|e|e.to_string())?;
+        conn.exec_drop("UPDATE model_registry SET status='evaluating',eval_score_ppm=?,reasoning_score_ppm=?,eval_fa_ppm=?,eval_en_ppm=?,eval_ar_ppm=?,reasoning_fa_ppm=?,reasoning_en_ppm=?,reasoning_ar_ppm=?,evaluator_id=?,eval_set_digest=?,heartbeat_at=CURRENT_TIMESTAMP(6),failure_reason=NULL WHERE version_tag=? AND status='training'",
+            (s.eval,s.reasoning,ev.eval_by_lang.fa_af_ppm,ev.eval_by_lang.en_ppm,ev.eval_by_lang.ar_ppm,ev.reasoning_by_lang.fa_af_ppm,ev.reasoning_by_lang.en_ppm,ev.reasoning_by_lang.ar_ppm,&ev.evaluator_id,&ev.eval_set_digest,tag)).map_err(|e|e.to_string())?;
         if conn.affected_rows()!=1{return Err("version not in training state".into());}Ok(())
     }
+    pub(crate) fn touch_model_version(&self,tag:&str)->Result<(),String>{
+        if !crate::model_evolution::valid_version_tag(tag){return Err("invalid version tag".into());}
+        let mut conn=self.conn()?;
+        conn.exec_drop("UPDATE model_registry SET heartbeat_at=CURRENT_TIMESTAMP(6) WHERE version_tag=? AND status IN ('training','evaluating')",(tag,)).map_err(|e|e.to_string())?;
+        if conn.affected_rows()!=1{return Err("version not in training/evaluating state".into());}Ok(())
+    }
+    pub(crate) fn reject_model_version(&self,tag:&str,reason:&str)->Result<(),String>{
+        if !crate::model_evolution::valid_version_tag(tag)||reason.trim().is_empty()||reason.chars().count()>500||reason.chars().any(char::is_control){return Err("invalid rejection".into());}
+        let mut conn=self.conn()?;
+        conn.exec_drop("UPDATE model_registry SET status='rejected',failure_reason=? WHERE version_tag=? AND status IN ('training','evaluating')",(reason.trim(),tag)).map_err(|e|e.to_string())?;
+        if conn.affected_rows()!=1{return Err("version not in training/evaluating state".into());}Ok(())
+    }
+    /// Orphan cleanup (Step 2, R6): a `training` row whose heartbeat is older
+    /// than `max_age_secs` (or absent past that age) can never promote; it is
+    /// moved to `rejected` instead of lingering forever.
+    pub(crate) fn expire_stale_model_versions(&self,max_age_secs:u64)->Result<u64,String>{
+        if max_age_secs==0{return Err("invalid staleness window".into());}
+        let mut conn=self.conn()?;
+        conn.exec_drop(format!("UPDATE model_registry SET status='rejected',failure_reason='stale heartbeat' WHERE status='training' AND created_at < CURRENT_TIMESTAMP(6) - INTERVAL {max_age_secs} SECOND AND (heartbeat_at IS NULL OR heartbeat_at < CURRENT_TIMESTAMP(6) - INTERVAL {max_age_secs} SECOND)"),()).map_err(|e|e.to_string())?;
+        Ok(conn.affected_rows())
+    }
     pub(crate) fn promote_or_rollback_model_version(&self,tag:&str)->Result<crate::model_evolution::Promotion,String>{
-        use crate::model_evolution::{QualityScores,Promotion,promote_or_rollback,valid_version_tag};
+        use crate::model_evolution::{QualityScores,Promotion,promote_or_rollback_scores,valid_version_tag};
         if !valid_version_tag(tag){return Err("invalid version tag".into());}
+        // Re-verify artifact files/hashes before any state change (R2). A
+        // tampered or deleted artifact rejects the candidate outright.
+        let artifacts:Option<(String,String,String,String,u64,u64,String)>=self.conn()?.exec_first("SELECT weights_path,gguf_path,COALESCE(weights_sha256,''),COALESCE(gguf_sha256,''),COALESCE(weights_bytes,0),COALESCE(gguf_bytes,0),track FROM model_registry WHERE version_tag=?",(tag,)).map_err(|e|e.to_string())?;
+        let Some((weights_path,gguf_path,weights_sha,gguf_sha,weights_bytes,gguf_bytes,_track))=artifacts else {return Err("candidate not found".into());};
+        if let Err(reason)=verify_artifact_pair(&weights_path,&gguf_path,&weights_sha,&gguf_sha,weights_bytes,gguf_bytes){
+            let short: String = reason.chars().take(500).collect();
+            if let Ok(mut conn)=self.conn(){let _=conn.exec_drop("UPDATE model_registry SET status='rejected',failure_reason=? WHERE version_tag=? AND status IN ('training','evaluating')",(&short,tag));}
+            return Err(reason);
+        }
         let mut conn=self.conn()?;
         let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
         let gate:Option<u8>=tx.query_first("SELECT id FROM model_registry_gate WHERE id=1 FOR UPDATE").map_err(|e|e.to_string())?;
         if gate!=Some(1){return Err("missing registry gate".into());}
-        let candidate:Option<(u32,u32,Option<String>)>=tx.exec_first("SELECT eval_score_ppm,reasoning_score_ppm,parent_version_tag FROM model_registry WHERE version_tag=? AND status='evaluating' AND eval_score_ppm IS NOT NULL AND reasoning_score_ppm IS NOT NULL FOR UPDATE",(tag,)).map_err(|e|e.to_string())?;
-        let (eval,reasoning,parent)=candidate.ok_or("candidate not evaluated")?;
-        let active:Option<(String,u32,u32)>=tx.query_first("SELECT version_tag,eval_score_ppm,reasoning_score_ppm FROM model_registry WHERE status='active' FOR UPDATE").map_err(|e|e.to_string())?;
-        if parent.as_deref()!=active.as_ref().map(|a|a.0.as_str()){return Err("candidate parent is not current active version".into());}
-        let decision=promote_or_rollback(QualityScores{eval,reasoning},active.as_ref().map(|a|QualityScores{eval:a.1,reasoning:a.2}))?;
+        let candidate:Option<(u32,u32,Option<String>,String,String,Option<u32>,Option<u32>,Option<u32>,Option<u32>,Option<u32>,Option<u32>)>=tx.exec_first("SELECT eval_score_ppm,reasoning_score_ppm,parent_version_tag,track,base_model,eval_fa_ppm,eval_en_ppm,eval_ar_ppm,reasoning_fa_ppm,reasoning_en_ppm,reasoning_ar_ppm FROM model_registry WHERE version_tag=? AND status='evaluating' AND eval_score_ppm IS NOT NULL AND reasoning_score_ppm IS NOT NULL FOR UPDATE",(tag,)).map_err(|e|e.to_string())?;
+        let (eval,reasoning,parent,track,base_model,c_eval_fa,c_eval_en,c_eval_ar,c_reasoning_fa,c_reasoning_en,c_reasoning_ar)=candidate.ok_or("candidate not evaluated")?;
+        // Per-track active version (Step 2, R1): promoting a nightly LoRA must
+        // never retire the weekly full model, and vice versa.
+        let active:Option<(String,u32,u32,Option<u32>,Option<u32>,Option<u32>,Option<u32>,Option<u32>,Option<u32>,String)>=tx.query_first("SELECT version_tag,eval_score_ppm,reasoning_score_ppm,eval_fa_ppm,eval_en_ppm,eval_ar_ppm,reasoning_fa_ppm,reasoning_en_ppm,reasoning_ar_ppm,base_model FROM model_registry WHERE status='active' AND track=? FOR UPDATE",&track).map_err(|e|e.to_string())?;
+        if parent.as_deref()!=active.as_ref().map(|a|a.0.as_str()){return Err("candidate parent is not current active version for its track".into());}
+        if active.as_ref().is_some_and(|a|a.9!=base_model){return Err("candidate base model differs from active version".into());}
+        // Independent per-language gate (master plan sections 32/35): compare
+        // fa-AF/en/ar eval+reasoning too when both rows are complete.
+        let candidate_scores=scored_evaluation(QualityScores{eval,reasoning},c_eval_fa,c_eval_en,c_eval_ar,c_reasoning_fa,c_reasoning_en,c_reasoning_ar);
+        let active_scores=active.as_ref().map(|a|scored_evaluation(QualityScores{eval:a.1,reasoning:a.2},a.3,a.4,a.5,a.6,a.7,a.8));
+        let decision=promote_or_rollback_scores(&candidate_scores,active_scores.as_ref())?;
         match decision{
             Promotion::RolledBack=>tx.exec_drop("UPDATE model_registry SET status='rolled_back' WHERE version_tag=?",(tag,)).map_err(|e|e.to_string())?,
             Promotion::Active=>{
-                if let Some((old,_,_))=active{tx.exec_drop("UPDATE model_registry SET status='rolled_back' WHERE version_tag=?",(old,)).map_err(|e|e.to_string())?;}
-                tx.exec_drop("UPDATE model_registry SET status='active',activated_at=CURRENT_TIMESTAMP(6) WHERE version_tag=?",(tag,)).map_err(|e|e.to_string())?;
+                if let Some((old,_,_,_,_,_,_,_,_,_))=active{tx.exec_drop("UPDATE model_registry SET status='rolled_back' WHERE version_tag=? AND track=?",(old,&track)).map_err(|e|e.to_string())?;}
+                tx.exec_drop("UPDATE model_registry SET status='active',activated_at=CURRENT_TIMESTAMP(6),heartbeat_at=CURRENT_TIMESTAMP(6) WHERE version_tag=?",(tag,)).map_err(|e|e.to_string())?;
             }
         }
         tx.commit().map_err(|e|e.to_string())?;Ok(decision)
     }
+    pub(crate) fn list_model_versions(&self,limit:u32)->Result<Vec<ModelRegistryRow>,String>{
+        let limit=limit.min(500);
+        let rows:Vec<(String,String,String,Option<String>,String,String,String,u64,String,Option<String>,Option<String>,Option<u64>,Option<u64>,Option<u32>,Option<u32>,Option<u32>,Option<u32>,Option<u32>,Option<u32>,Option<u32>,Option<u32>,Option<String>,Option<String>,String,String,Option<String>)>=self.conn()?
+            .exec("SELECT version_tag,track,base_model,parent_version_tag,weights_path,gguf_path,dataset_digest,sample_count,CAST(lang_mix_json AS CHAR),weights_sha256,gguf_sha256,weights_bytes,gguf_bytes,eval_score_ppm,reasoning_score_ppm,eval_fa_ppm,eval_en_ppm,eval_ar_ppm,reasoning_fa_ppm,reasoning_en_ppm,reasoning_ar_ppm,evaluator_id,eval_set_digest,status,CAST(created_at AS CHAR),CAST(activated_at AS CHAR) FROM model_registry ORDER BY created_at DESC,version_tag DESC LIMIT ?",(u64::from(limit),))
+            .map_err(|e|e.to_string())?;
+        Ok(rows.into_iter().map(|r|ModelRegistryRow{
+            version_tag:r.0,track:r.1,base_model:r.2,parent_version_tag:r.3,weights_path:r.4,gguf_path:r.5,
+            dataset_digest:r.6,sample_count:r.7,lang_mix_json:r.8,weights_sha256:r.9,gguf_sha256:r.10,
+            weights_bytes:r.11,gguf_bytes:r.12,eval_score_ppm:r.13,reasoning_score_ppm:r.14,
+            eval_fa_ppm:r.15,eval_en_ppm:r.16,eval_ar_ppm:r.17,reasoning_fa_ppm:r.18,reasoning_en_ppm:r.19,reasoning_ar_ppm:r.20,
+            evaluator_id:r.21,eval_set_digest:r.22,status:r.23,created_at:r.24,activated_at:r.25,
+        }).collect())
+    }
+    /// Idle-gate configuration from `evolution.*` KV settings (Step 1, C2).
+    pub(crate) fn evolution_config(&self)->Result<crate::model_evolution::IdleEvolutionConfig,String>{
+        let rows:Vec<(String,String)>=self.conn()?.exec("SELECT `key`,`value` FROM knowledge_settings WHERE `key` LIKE 'evolution.%'",()).map_err(|e|e.to_string())?;
+        let kv:std::collections::BTreeMap<String,String>=rows.into_iter().collect();
+        crate::model_evolution::IdleEvolutionConfig::from_kv(&kv)
+    }
+    fn evolution_eligible_count(&self,track:crate::model_evolution::Track)->Result<u64,String>{
+        use crate::model_evolution::Track;
+        let sql=match track{
+            Track::WeeklyBooks=>"SELECT COUNT(*) FROM knowledge_chunks k JOIN knowledge_books b ON b.id=k.book_id WHERE b.is_active=TRUE AND b.status='indexed'",
+            Track::NightlyExperience=>NIGHTLY_ELIGIBLE_COUNT_SQL,
+        };
+        let count:Option<u64>=self.conn()?.query_first(sql).map_err(|e|e.to_string())?;
+        Ok(count.unwrap_or(0))
+    }
+    /// Samples that became eligible since the last successful export of this
+    /// track (Step 1, C3c): the baseline is persisted in KV at export time.
+    pub(crate) fn count_evolution_new_samples(&self,track:crate::model_evolution::Track)->Result<u64,String>{
+        let current=self.evolution_eligible_count(track)?;
+        let key=format!("evolution.{}.eligible_baseline",track.label());
+        let baseline=match self.get_setting(&key)?{
+            None=>0,
+            Some(v)=>v.trim().parse::<u64>().map_err(|_|"invalid evolution baseline setting")?,
+        };
+        Ok(current.saturating_sub(baseline))
+    }
+    /// Persist one track's target language mix (master plan section 33):
+    /// independent per track, stored in MySQL KV, validated before writing.
+    /// The caller (token-gated core route behind the staff Django proxy)
+    /// re-reads `evolution_config()` afterwards; a bad sum never lands.
+    pub(crate) fn set_evolution_language_target(&self,track:crate::model_evolution::Track,mix:crate::model_evolution::LanguageMix)->Result<(),String>{
+        if !mix.validate(){return Err("language target must sum to 1000000 ppm".into());}
+        let prefix=format!("evolution.{}.lang",track.label());
+        self.set_setting(&format!("{prefix}_fa_af_ppm"),&mix.fa_af_ppm.to_string())?;
+        self.set_setting(&format!("{prefix}_en_ppm"),&mix.en_ppm.to_string())?;
+        self.set_setting(&format!("{prefix}_ar_ppm"),&mix.ar_ppm.to_string())
+    }
+    /// Persist validated evolution scalar settings (KV keys under
+    /// `evolution.*`). Validation happens in the token-gated route before
+    /// any write, so a bad value can never partially land here.
+    pub(crate) fn set_evolution_settings(&self,entries:&[(String,String)])->Result<(),String>{
+        for (key,value) in entries{self.set_setting(key,value)?;}
+        Ok(())
+    }
 }
+
+const NIGHTLY_ELIGIBLE_COUNT_SQL:&str=r#"SELECT COUNT(*) FROM fast_aq_entries a
+            WHERE a.status='approved' AND a.approved_at IS NOT NULL AND TRIM(COALESCE(a.approved_by,''))<>''
+            AND JSON_TYPE(a.evidence_json)='ARRAY' AND JSON_LENGTH(a.evidence_json)>0
+            AND NOT EXISTS (SELECT 1 FROM JSON_TABLE(a.evidence_json,'$[*]' COLUMNS (book_id VARCHAR(255) PATH '$' NULL ON ERROR)) j
+              LEFT JOIN knowledge_books b ON BINARY b.id=BINARY j.book_id
+              WHERE b.id IS NULL OR b.is_active=FALSE OR b.status<>'indexed' OR b.updated_at>=a.approved_at OR b.indexed_at IS NULL OR b.indexed_at>=a.approved_at)"#;
 
 impl Mysql{
     fn export_evolution_dataset(&self,dir:&std::path::Path,weekly:bool)->Result<crate::model_evolution::DatasetStats,String>{
-        use crate::model_evolution::*;
+        use crate::model_evolution::{DatasetInput,DatasetWriter,GroupInfo,Track,book_line,experience_line_with_reasoning,language_bucket,plan_targeted_split};
+        let track=if weekly{Track::WeeklyBooks}else{Track::NightlyExperience};
+        // Target mix + rotation salt are read before the snapshot: the
+        // per-track language target (master plan section 33) steers group
+        // selection, and the persisted export sequence rotates that
+        // selection between exports so excluded groups are not lost forever.
+        let config=self.evolution_config()?;
+        let target=config.lang_mix(track);
+        let seq_key=format!("evolution.{}.export_seq",track.label());
+        let salt:u64=match self.get_setting(&seq_key)?{
+            None=>0,
+            Some(v)=>v.trim().parse().map_err(|_|"invalid evolution export sequence")?,
+        };
         let mut conn=self.conn()?;
         let mut tx=conn.start_transaction(mysql::TxOpts::default().set_isolation_level(Some(mysql::IsolationLevel::RepeatableRead))).map_err(|e|e.to_string())?;
-        let sql=if weekly{
-            "SELECT k.text,'',COALESCE(b.language,'') FROM knowledge_chunks k JOIN knowledge_books b ON b.id=k.book_id WHERE b.is_active=TRUE AND b.status='indexed' ORDER BY BINARY k.id LIMIT 100001"
+        // Pass 1: per-group counts for the deterministic group-wise split
+        // (weekly = book, nightly = question). No row payloads are loaded here.
+        let group_sql=if weekly{
+            "SELECT BINARY b.id,COALESCE(b.language,''),COUNT(*) FROM knowledge_chunks k JOIN knowledge_books b ON b.id=k.book_id WHERE b.is_active=TRUE AND b.status='indexed' GROUP BY BINARY b.id,COALESCE(b.language,'') ORDER BY BINARY b.id"
         }else{
-            r#"SELECT a.question,a.answer,a.language FROM fast_aq_entries a
+            r#"SELECT BINARY a.question,BINARY a.language,COUNT(*) FROM fast_aq_entries a
             WHERE a.status='approved' AND a.approved_at IS NOT NULL AND TRIM(COALESCE(a.approved_by,''))<>''
             AND JSON_TYPE(a.evidence_json)='ARRAY' AND JSON_LENGTH(a.evidence_json)>0
             AND NOT EXISTS (SELECT 1 FROM JSON_TABLE(a.evidence_json,'$[*]' COLUMNS (book_id VARCHAR(255) PATH '$' NULL ON ERROR)) j
               LEFT JOIN knowledge_books b ON BINARY b.id=BINARY j.book_id
               WHERE b.id IS NULL OR b.is_active=FALSE OR b.status<>'indexed' OR b.updated_at>=a.approved_at OR b.indexed_at IS NULL OR b.indexed_at>=a.approved_at)
-            ORDER BY BINARY a.id LIMIT 100001"#
+            GROUP BY BINARY a.question,BINARY a.language ORDER BY BINARY a.question,BINARY a.language"#
         };
-        let mut raw=Vec::new();let mut bytes=0usize;
+        let group_rows:Vec<(String,String,u64)>=tx.query(group_sql).map_err(|e|e.to_string())?;
+        let group_infos:Vec<GroupInfo>=if weekly{
+            group_rows.into_iter().map(|(group,language,rows)|GroupInfo{group,language:language_bucket(&language).to_owned(),rows}).collect()
+        }else{
+            // One question may carry entries in several languages; its group
+            // language is the bucket with the most rows (ties: smallest name).
+            let mut by_question:std::collections::BTreeMap<String,std::collections::BTreeMap<String,u64>>=std::collections::BTreeMap::new();
+            for (question,language,rows) in group_rows{
+                *by_question.entry(question).or_default().entry(language_bucket(&language).to_owned()).or_insert(0)+=rows;
+            }
+            by_question.into_iter().map(|(group,by_lang)|{
+                let language=by_lang.iter().max_by(|a,b|a.1.cmp(b.1).then_with(||b.0.cmp(a.0))).map(|(l,_)|l.clone()).unwrap_or_else(||"unknown".to_owned());
+                let rows:u64=by_lang.values().sum();
+                GroupInfo{group,language,rows}
+            }).collect()
+        };
+        let plan=plan_targeted_split(&group_infos,target,salt)?;
+        let mut writer=DatasetWriter::new(dir,track.label(),plan.eval,plan.skipped,target,salt)?;
+        // Pass 2: stream rows in deterministic group order, shape them, dedup
+        // and hash in Rust. The snapshot transaction stays open for a
+        // consistent export but no per-row database round-trip happens.
+        let row_sql=if weekly{
+            "SELECT BINARY b.id,k.text,COALESCE(b.language,'') FROM knowledge_chunks k JOIN knowledge_books b ON b.id=k.book_id WHERE b.is_active=TRUE AND b.status='indexed' ORDER BY BINARY b.id,BINARY k.id"
+        }else{
+            r#"SELECT a.question,a.answer,COALESCE(a.reasoning_path,''),a.language FROM fast_aq_entries a
+            WHERE a.status='approved' AND a.approved_at IS NOT NULL AND TRIM(COALESCE(a.approved_by,''))<>''
+            AND JSON_TYPE(a.evidence_json)='ARRAY' AND JSON_LENGTH(a.evidence_json)>0
+            AND NOT EXISTS (SELECT 1 FROM JSON_TABLE(a.evidence_json,'$[*]' COLUMNS (book_id VARCHAR(255) PATH '$' NULL ON ERROR)) j
+              LEFT JOIN knowledge_books b ON BINARY b.id=BINARY j.book_id
+              WHERE b.id IS NULL OR b.is_active=FALSE OR b.status<>'indexed' OR b.updated_at>=a.approved_at OR b.indexed_at IS NULL OR b.indexed_at>=a.approved_at)
+            ORDER BY BINARY a.question,BINARY a.id"#
+        };
+        let mut eligible_rows=0usize;
         {
-            let result=tx.query_iter(sql).map_err(|e|e.to_string())?;
+            let result=tx.query_iter(row_sql).map_err(|e|e.to_string())?;
             for row in result{
-                let (a,b,lang):(String,String,String)=mysql::from_row_opt(row.map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-                bytes=bytes.checked_add(a.len()+b.len()+lang.len()).ok_or("dataset size overflow")?;
-                if raw.len()>=DATASET_MAX_ROWS||bytes>DATASET_MAX_BYTES{return Err("dataset input limit exceeded".into());}
-                raw.push((a,b,lang));
+                let row=row.map_err(|e|e.to_string())?;
+                eligible_rows+=1;
+                let (line,lang,group,has_reasoning)=if weekly{
+                    let (group,text,lang):(String,String,String)=mysql::from_row_opt(row).map_err(|e|e.to_string())?;
+                    (book_line(&text),lang,group,false)
+                }else{
+                    let (question,answer,reasoning,lang):(String,String,String,String)=mysql::from_row_opt(row).map_err(|e|e.to_string())?;
+                    let line=experience_line_with_reasoning(&question,Some(&reasoning),&answer);
+                    let has_reasoning=line.as_deref().is_some_and(|l|l.contains("Reasoning:\n"));
+                    (line,lang,question,has_reasoning)
+                };
+                if let Some(line)=line{
+                    writer.write(&DatasetInput{line,language:language_bucket(&lang).to_owned(),group,has_reasoning})?;
+                }
             }
         }
-        let mut rows=Vec::new();
-        for (a,b,lang) in raw{
-            let line=if weekly{book_line(&a)}else{experience_line(&a,&b)};
-            if let Some(line)=line{
-                let digest:String=tx.exec_first("SELECT SHA2(?,256)",(&line,)).map_err(|e|e.to_string())?.ok_or("SHA2 unavailable")?;
-                rows.push((digest,line,language_bucket(&lang).to_owned()));
-            }
-        }
+        let scanned=eligible_rows;
         tx.commit().map_err(|e|e.to_string())?;
-        write_dataset(dir,rows,|s|{
-            // Hash exact framed bytes with MySQL SHA2; server packet limits may reject large exports.
-            conn.exec_first("SELECT SHA2(?,256)",(s,)).map_err(|e|e.to_string())?.ok_or("SHA2 unavailable".into())
-        })
+        let stats=writer.finish(track.label())?;
+        // Persist the eligible-sample baseline only after a fully written
+        // export, so the idle gate counts genuinely new samples (Step 1).
+        self.set_setting(&format!("evolution.{}.eligible_baseline",track.label()),&scanned.to_string())
+            .map_err(|e|format!("export written but baseline update failed: {e}"))?;
+        self.set_setting(&seq_key,&(salt+1).to_string())
+            .map_err(|e|format!("export written but export-sequence update failed: {e}"))?;
+        Ok(stats)
     }
     pub(crate) fn export_weekly_books_dataset(&self,dir:&std::path::Path)->Result<crate::model_evolution::DatasetStats,String>{self.export_evolution_dataset(dir,true)}
     pub(crate) fn export_nightly_experience_dataset(&self,dir:&std::path::Path)->Result<crate::model_evolution::DatasetStats,String>{self.export_evolution_dataset(dir,false)}
@@ -2230,26 +2491,51 @@ fn opt16_2_live_model_registry_and_dataset_export(){
         impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
         let guard=Cleanup(root.clone());
         let mut conn=db.conn().unwrap();
-        let book=simple_uuid();
-        conn.exec_drop("INSERT INTO knowledge_books(id,title,language,status,indexed_at,updated_at) VALUES (?,'fixture','en','indexed','2020-01-01','2020-01-01')",(&book,)).unwrap();
+        let mut book=String::new();
         for i in 0..20{
             let body=format!("Fixture sample {} contains sufficient text for deterministic dataset export.",i);
-            conn.exec_drop("INSERT INTO knowledge_chunks(id,book_id,chunk_index,text) VALUES (?,?,?,?)",(simple_uuid(),&book,i,&body)).unwrap();
+            let book_i=simple_uuid();
+            if i==0{book=book_i.clone();}
+            conn.exec_drop("INSERT INTO knowledge_books(id,title,language,status,indexed_at,updated_at) VALUES (?,'fixture','en','indexed','2020-01-01','2020-01-01')",(&book_i,)).unwrap();
+            conn.exec_drop("INSERT INTO knowledge_chunks(id,book_id,chunk_index,text) VALUES (?,?,?,?)",(simple_uuid(),&book_i,i,&body)).unwrap();
             conn.exec_drop("INSERT INTO fast_aq_entries(id,question,answer,language,status,evidence_json,approved_by,approved_at) VALUES (?,?,?,'en','approved',?,'fixture','2021-01-01')",(simple_uuid(),format!("Question {}",i),body,format!("[\"{}\"]",book))).unwrap();
         }
         let a=db.export_weekly_books_dataset(&root.join("weekly")).unwrap();
         let b=db.export_nightly_experience_dataset(&root.join("nightly")).unwrap();
         for s in [&a,&b]{assert_eq!((s.sample_count,s.train_count,s.eval_count),(20,19,1));assert_eq!(s.languages["en"],20);assert_eq!(s.sha256.len(),64);assert!(s.train_path.exists()&&s.eval_path.exists());}
+        assert_eq!(b.reasoning_count,0,"fixture Fast-A&Q rows carry no reasoning path (honest D5 state)");
+        assert!(root.join("weekly").join("dataset_info.json").exists());
+        assert_eq!(db.count_evolution_new_samples(Track::WeeklyBooks).unwrap(),0,"export must persist the eligible baseline");
+        let weights_path=root.join("weights.bin");std::fs::write(&weights_path,"fixture-weights").unwrap();
+        let gguf_path=root.join("model.gguf");std::fs::write(&gguf_path,"fixture-gguf").unwrap();
+        let weights_sha=sha256_hex(b"fixture-weights");
+        let gguf_sha=sha256_hex(b"fixture-gguf");
         let tag=build_madar_version_tag(1,"20261225").unwrap();
-        let next=build_madar_version_tag(2,"20261225").unwrap();
-        let version=|tag:String,parent:Option<String>|ModelVersion{version_tag:tag,track:Track::WeeklyBooks,base_model:DEFAULT_BASE_MODEL.into(),parent_version_tag:parent,weights_path:"fixture/weights".into(),gguf_path:"fixture/model.gguf".into(),dataset_digest:a.sha256.clone(),sample_count:20,lang_mix:LanguageMix::default()};
-        db.register_model_version(&version(tag.clone(),None)).unwrap();
-        db.record_model_evaluation(&tag,QualityScores{eval:800000,reasoning:800000}).unwrap();
+        let nightly_tag=build_madar_version_tag(2,"20261225").unwrap();
+        let next=build_madar_version_tag(3,"20261225").unwrap();
+        let version=|tag:String,track:Track,parent:Option<String>,stats:&DatasetStats|{
+            let mut v=ModelVersion{version_tag:tag,track,base_model:DEFAULT_BASE_MODEL.into(),parent_version_tag:parent,
+                weights_path:weights_path.to_string_lossy().into_owned(),gguf_path:gguf_path.to_string_lossy().into_owned(),
+                dataset_digest:String::new(),sample_count:1,lang_mix:LanguageMix::default(),
+                weights_sha256:weights_sha.clone(),gguf_sha256:gguf_sha.clone(),weights_bytes:15,gguf_bytes:12};
+            v.lock_to_dataset(stats).unwrap();
+            v
+        };
+        let evaluation=|scores:QualityScores|ModelEvaluation{scores,
+            eval_by_lang:LanguageScores{fa_af_ppm:0,en_ppm:scores.eval,ar_ppm:0},
+            reasoning_by_lang:LanguageScores{fa_af_ppm:0,en_ppm:scores.reasoning,ar_ppm:0},
+            evaluator_id:"opt16-2-fixture".into(),eval_set_digest:sha256_hex(b"fixed-eval-fixture")};
+        db.register_model_version_for_dataset(&version(tag.clone(),Track::WeeklyBooks,None,&a),&a).unwrap();
+        db.record_model_evaluation(&tag,&evaluation(QualityScores{eval:800000,reasoning:800000})).unwrap();
         assert_eq!(db.promote_or_rollback_model_version(&tag).unwrap(),Promotion::Active);
-        db.register_model_version(&version(next.clone(),Some(tag.clone()))).unwrap();
-        db.record_model_evaluation(&next,QualityScores{eval:799999,reasoning:900000}).unwrap();
+        db.register_model_version_for_dataset(&version(nightly_tag.clone(),Track::NightlyExperience,None,&b),&b).unwrap();
+        db.record_model_evaluation(&nightly_tag,&evaluation(QualityScores{eval:900000,reasoning:900000})).unwrap();
+        assert_eq!(db.promote_or_rollback_model_version(&nightly_tag).unwrap(),Promotion::Active,"nightly promotion must not depend on the weekly active version");
+        db.register_model_version_for_dataset(&version(next.clone(),Track::WeeklyBooks,Some(tag.clone()),&a),&a).unwrap();
+        db.record_model_evaluation(&next,&evaluation(QualityScores{eval:799999,reasoning:900000})).unwrap();
         assert_eq!(db.promote_or_rollback_model_version(&next).unwrap(),Promotion::RolledBack);
-        let active:Option<String>=conn.query_first("SELECT version_tag FROM model_registry WHERE status='active'").unwrap();assert_eq!(active,Some(tag));
+        let active_weekly:Option<String>=conn.query_first("SELECT version_tag FROM model_registry WHERE status='active' AND track='weekly_books'").unwrap();assert_eq!(active_weekly,Some(tag.clone()));
+        let active_nightly:Option<String>=conn.query_first("SELECT version_tag FROM model_registry WHERE status='active' AND track='nightly_experience'").unwrap();assert_eq!(active_nightly,Some(nightly_tag));
         let status:Option<String>=conn.exec_first("SELECT status FROM model_registry WHERE version_tag=?",(next,)).unwrap();assert_eq!(status.as_deref(),Some("rolled_back"));
         drop(conn);std::fs::remove_dir_all(&root).unwrap();assert!(!root.exists());drop(guard);
         println!("[PASS] OPT16.2 registry and both dataset exports; [CLEANUP PASS] files");

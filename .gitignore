@@ -31,3 +31,10 @@ resources/
 *.pdb
 
 /model_core/settings.json
+
+# Madar-LLM v2 training artifacts & dataset exports (never commit weights or book text)
+*.safetensors
+/model_evolution/safetensors/
+/model_evolution/gguf/
+/model_evolution/checkpoints/
+/model_evolution/datasets/

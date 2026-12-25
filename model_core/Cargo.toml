@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "madar-model-core"
 version = "0.1.0"
 edition = "2021"
@@ -26,3 +26,6 @@ arc-swap = "1.7"
 
 # OS process CPU and resident memory telemetry.
 sysinfo = "0.33"
+
+# SHA-256 for streamed dataset/artifact digests (already transitive in lockfile).
+sha2 = "0.10"

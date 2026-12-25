@@ -13,7 +13,7 @@ pub(crate) fn synthesize_kb_claim(db: &crate::mysql::Mysql, approval: &CycleAppr
 mod tests {
     #[test]
     fn synthesis_keeps_learning_disabled() {
-        let json=crate::json::Json::parse(&super::super::settings_json()).unwrap();
+        let json=crate::json::Json::parse(&super::super::settings_json(None)).unwrap();
         assert_eq!(json.get("settings").unwrap().get_bool("automatic_learning"),Some(false));
     }
 }
@@ -39,7 +39,7 @@ pub(crate) fn synthesize_kb_multi_claim(db:&crate::mysql::Mysql,approval:&CycleA
 #[cfg(test)]
 #[test]
 fn multi_synthesis_keeps_learning_disabled() {
-    let json=crate::json::Json::parse(&super::settings_json()).unwrap();
+    let json=crate::json::Json::parse(&super::settings_json(None)).unwrap();
     assert_eq!(json.get("settings").unwrap().get_bool("automatic_learning"),Some(false));
 }
 

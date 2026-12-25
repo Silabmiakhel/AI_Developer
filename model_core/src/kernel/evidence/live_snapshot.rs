@@ -179,7 +179,7 @@ mod cycle_contract {
         assert_eq!(report.experiment.attempts, 2);
         assert_eq!(status(), (true, before.1 + 1, 3, 2));
         assert_eq!(versioned_policy_snapshot().0, policy);
-        let json = crate::json::Json::parse(&crate::deputy::settings_json()).unwrap();
+        let json = crate::json::Json::parse(&crate::deputy::settings_json(None)).unwrap();
         let cycles = json.get("evidence_cycles").unwrap();
         assert_eq!(cycles.get_u64("completed"), Some(1));
         assert_eq!(cycles.get_u64("failed"), Some(1));

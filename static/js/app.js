@@ -14,6 +14,7 @@
   };
   const apply = (collapsed) => {
     app.classList.toggle('is-collapsed', collapsed);
+    document.documentElement.classList.toggle('madar-collapsed', collapsed);
     toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     toggle.setAttribute('aria-label', collapsed ? 'Open sidebar' : 'Close sidebar');
   };
@@ -28,19 +29,18 @@
     write(next);
   });
 
-  // Close sidebar automatically when clicking outside of it.
+  // Auto-close only on small screens (overlay mode) and never persist it:
+  // on desktop the sidebar stays where the user put it until the toggle.
   document.addEventListener('click', (e) => {
-    if (app.classList.contains('is-collapsed')) return;
+    if (window.innerWidth > 900 || app.classList.contains('is-collapsed')) return;
     const target = e.target;
     if (sidebar.contains(target)) return;
     apply(true);
-    write(true);
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !app.classList.contains('is-collapsed')) {
+    if (e.key === 'Escape' && window.innerWidth <= 900 && !app.classList.contains('is-collapsed')) {
       apply(true);
-      write(true);
     }
   });
 
@@ -219,7 +219,7 @@
   const settingsForm = document.getElementById('modelSettingsForm');
   const settingsNote = document.getElementById('settingsNote');
   const settingsMap = [
-    'model_path', 'llama_server_exe', 'llama_host', 'llama_port',
+    'model_path', 'llama_server_exe', 'llama_host', 'llama_port', 'core_host', 'core_port', 'ctx_size',
     'max_context_tokens', 'chat_timeout_secs', 'health_timeout_secs', 'n_gpu_layers', 'threads', 'temperature', 'max_tokens', 'system_prompt'
   ];
 
@@ -265,14 +265,186 @@
     settingsForm.addEventListener('submit', saveSettings);
   }
 
+  // --- Model Evolution status (read-only; staff-gated Django proxy) ---
+  const evolutionNote = document.getElementById('evolutionNote');
+  const evolutionGates = document.getElementById('evolutionGates');
+  const evolutionVersions = document.getElementById('evolutionVersions');
+  const refreshEvolutionBtn = document.getElementById('refreshEvolutionBtn');
+  function evolutionCell(text) {
+    const td = document.createElement('td');
+    td.textContent = (text === null || text === undefined || text === '') ? '—' : String(text);
+    return td;
+  }
+  async function loadEvolutionStatus() {
+    if (!evolutionVersions) return;
+    if (evolutionNote) evolutionNote.textContent = 'Loading...';
+    try {
+      const res = await fetch('/api/model-evolution/status/', { headers: { 'Accept': 'application/json' } });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      const fillMix = (prefix, mix) => {
+        if (!mix) return;
+        const set = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = v; };
+        // Wire format of LanguageMix::json() is {"fa-AF":…,"en":…,"ar":…}.
+        set(prefix + 'Fa', mix['fa-AF'] ?? mix.fa_af_ppm);
+        set(prefix + 'En', mix.en ?? mix.en_ppm);
+        set(prefix + 'Ar', mix.ar ?? mix.ar_ppm);
+      };
+      fillMix('evoWeekly', data.config && data.config.weekly_lang_mix);
+      fillMix('evoNightly', data.config && data.config.nightly_lang_mix);
+      const cfg = data.config || {};
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = v; };
+      const evoEnabledEl = document.getElementById('evoEnabled');
+      if (evoEnabledEl && typeof cfg.enabled === 'boolean') evoEnabledEl.checked = cfg.enabled;
+      setVal('evoMinIdleSecs', cfg.min_idle_secs);
+      setVal('evoMaxGpuMb', cfg.max_gpu_mem_used_mb);
+      setVal('evoLoraRank', cfg.nightly_lora_rank);
+      setVal('evoLoraAlpha', cfg.nightly_lora_alpha);
+      setVal('evoNightlyMin', cfg.nightly_min_samples);
+      setVal('evoWeeklyMin', cfg.weekly_min_samples);
+      setVal('evoWeeklyInterval', cfg.weekly_interval_secs);
+      setVal('evoSafetensorsDir', cfg.safetensors_dir);
+      setVal('evoGgufDir', cfg.gguf_dir);
+      setVal('evoBaseModel', cfg.base_model);
+      if (evolutionGates) {
+        evolutionGates.textContent = '';
+        ['weekly_books', 'nightly_experience'].forEach((track) => {
+          const gate = (data.gates || {})[track] || {};
+          const reasons = Array.isArray(gate.reasons) && gate.reasons.length ? gate.reasons.join(', ') : 'none';
+          const line = document.createElement('div');
+          line.textContent = track + ': ' + (gate.allowed ? 'ALLOWED' : 'not allowed')
+            + ' (reasons: ' + reasons + ')'
+            + ' · active chats ' + (gate.active_chats ?? '—')
+            + ' · idle ' + (gate.idle_secs ?? '—') + 's'
+            + ' · new samples ' + (gate.new_samples ?? '—') + '/' + (gate.minimum_samples ?? '—')
+            + ' · GPU ' + (gate.gpu_mem_used_mb ?? 'unknown') + '/' + (gate.gpu_mem_total_mb ?? '?') + ' MB';
+          evolutionGates.appendChild(line);
+        });
+        const reasoningNote = document.createElement('div');
+        reasoningNote.textContent = 'Nightly rows contain a reasoning path only when the approved source record provides one; plain Q/A rows are never presented as reasoning.';
+        evolutionGates.appendChild(reasoningNote);
+      }
+      evolutionVersions.textContent = '';
+      const versions = Array.isArray(data.versions) ? data.versions : [];
+      if (!versions.length) {
+        const p = document.createElement('p');
+        p.className = 'settings-note';
+        p.textContent = 'No model versions registered yet.';
+        evolutionVersions.appendChild(p);
+      } else {
+        const wrap = document.createElement('div');
+        wrap.className = 'kb-table-wrap';
+        const table = document.createElement('table');
+        table.className = 'kb-table';
+        const head = document.createElement('tr');
+        ['Version', 'Track', 'Status', 'Samples', 'Eval ppm', 'Reasoning ppm', 'Parent', 'Created'].forEach((label) => {
+          const th = document.createElement('th');
+          th.textContent = label;
+          head.appendChild(th);
+        });
+        const thead = document.createElement('thead');
+        thead.appendChild(head);
+        table.appendChild(thead);
+        const tbody = document.createElement('tbody');
+        versions.forEach((v) => {
+          const tr = document.createElement('tr');
+          [v.version_tag, v.track, v.status, v.sample_count, v.eval_score_ppm, v.reasoning_score_ppm, v.parent_version_tag, v.created_at]
+            .forEach((value) => tr.appendChild(evolutionCell(value)));
+          tbody.appendChild(tr);
+        });
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        evolutionVersions.appendChild(wrap);
+      }
+      if (evolutionNote) evolutionNote.textContent = 'Loaded from Rust core. Chat model switching remains manual only.';
+    } catch (err) {
+      if (evolutionNote) evolutionNote.textContent = 'Could not load evolution status: ' + (err.message || err);
+    }
+  }
+  if (refreshEvolutionBtn) refreshEvolutionBtn.addEventListener('click', loadEvolutionStatus);
+  const evolutionTabBtn = document.getElementById('tabEvolution');
+  if (evolutionTabBtn) evolutionTabBtn.addEventListener('click', loadEvolutionStatus);
+  if (evolutionVersions && !document.getElementById('tabPanelEvolution')?.hidden) loadEvolutionStatus();
+
+  // --- Per-track target language mix (staff-gated; Rust validates + persists) ---
+  const evolutionLangForm = document.getElementById('evolutionLangForm');
+  const evolutionLangNote = document.getElementById('evolutionLangNote');
+  if (evolutionLangForm) {
+    evolutionLangForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const track = event.submitter && event.submitter.dataset ? event.submitter.dataset.track : '';
+      const prefix = track === 'weekly_books' ? 'evoWeekly' : 'evoNightly';
+      const read = (suffix) => Number(document.getElementById(prefix + suffix).value);
+      const payload = { track, lang_fa_af_ppm: read('Fa'), lang_en_ppm: read('En'), lang_ar_ppm: read('Ar') };
+      if (evolutionLangNote) evolutionLangNote.textContent = 'Saving...';
+      try {
+        await postJSON('/api/model-evolution/settings/', payload);
+        if (evolutionLangNote) evolutionLangNote.textContent = 'Saved ' + track + ' target.';
+        loadEvolutionStatus();
+      } catch (err) {
+        if (evolutionLangNote) evolutionLangNote.textContent = 'Save failed: ' + (err.message || err);
+      }
+    });
+  }
+
+  // --- Evolution gate & training scalar settings (staff-gated) ---
+  const evolutionScalarsForm = document.getElementById('evolutionScalarsForm');
+  const evolutionScalarsNote = document.getElementById('evolutionScalarsNote');
+  if (evolutionScalarsForm) {
+    evolutionScalarsForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const num = (id) => Number(document.getElementById(id).value);
+      const text = (id) => document.getElementById(id).value;
+      const payload = {
+        enabled: document.getElementById('evoEnabled').checked,
+        min_idle_secs: num('evoMinIdleSecs'),
+        max_gpu_mem_used_mb: num('evoMaxGpuMb'),
+        nightly_lora_rank: num('evoLoraRank'),
+        nightly_lora_alpha: num('evoLoraAlpha'),
+        nightly_min_samples: num('evoNightlyMin'),
+        weekly_min_samples: num('evoWeeklyMin'),
+        weekly_interval_secs: num('evoWeeklyInterval'),
+        safetensors_dir: text('evoSafetensorsDir'),
+        gguf_dir: text('evoGgufDir'),
+        base_model: text('evoBaseModel'),
+      };
+      if (evolutionScalarsNote) evolutionScalarsNote.textContent = 'Saving...';
+      try {
+        await postJSON('/api/model-evolution/settings/', payload);
+        if (evolutionScalarsNote) evolutionScalarsNote.textContent = 'Saved evolution settings.';
+        loadEvolutionStatus();
+      } catch (err) {
+        if (evolutionScalarsNote) evolutionScalarsNote.textContent = 'Save failed: ' + (err.message || err);
+      }
+    });
+  }
+
+  // --- Governed export of new samples (gate-checked in the Rust core) ---
+  const evolutionExportNote = document.getElementById('evolutionExportNote');
+  const runEvolutionExport = async (track) => {
+    if (evolutionExportNote) evolutionExportNote.textContent = 'Exporting ' + track + '...';
+    try {
+      const data = await postJSON('/api/model-evolution/export/', { track });
+      if (evolutionExportNote) evolutionExportNote.textContent = 'Exported ' + track + ' → ' + data.job_dir + ' (' + ((data.stats && data.stats.sample_count) ?? '?') + ' samples). Use this job directory with run_training.py.';
+      loadEvolutionStatus();
+    } catch (err) {
+      if (evolutionExportNote) evolutionExportNote.textContent = 'Export refused/failed: ' + (err.message || err) + ' — current gate reasons are shown above.';
+      loadEvolutionStatus();
+    }
+  };
+  const exportWeeklyBtn = document.getElementById('exportWeeklyBtn');
+  if (exportWeeklyBtn) exportWeeklyBtn.addEventListener('click', () => runEvolutionExport('weekly_books'));
+  const exportNightlyBtn = document.getElementById('exportNightlyBtn');
+  if (exportNightlyBtn) exportNightlyBtn.addEventListener('click', () => runEvolutionExport('nightly_experience'));
+
   // --- Knowledge Base settings (DB) ---
   const kbSettingsForm = document.getElementById('kbSettingsForm');
   const kbSettingsNote = document.getElementById('kbSettingsNote');
   const kbIndexInfo = document.getElementById('kbIndexInfo');
   const kbSettingsMap = [
-    'embedding_model', 'embedding_model_path', 'chunk_size', 'chunk_overlap',
+    'embedding_model', 'embedding_model_path', 'embedding_model_id', 'embedding_version', 'chunk_size', 'chunk_overlap',
     'top_k', 'min_score', 'search_method', 'rerank_enabled', 'rerank_model',
-    'max_workers', 'background_processing', 'max_file_size_mb',
+    'max_workers', 'background_processing', 'max_file_size_mb', 'batch_size', 'index_kind',
     'auto_index_on_upload', 'rebuild_index_on_settings_change', 'index_format'
   ];
 

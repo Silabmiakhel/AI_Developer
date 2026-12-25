@@ -90,3 +90,19 @@ class DeputyAdminTests(SimpleTestCase):
         self.assertEqual(self.post().status_code,502)
         self.response.read.return_value = b"x"*(256*1024+1)
         self.assertEqual(self.post().status_code,502)
+
+    def test_update_settings_forwards_partial_flags(self):
+        result = self.post({"action": "update_settings",
+                            "settings": {"enabled": True, "approval_required": False}})
+        self.assertEqual(result.status_code, 200)
+        req = self.opener.return_value.open.call_args.args[0]
+        self.assertEqual(req.full_url, "http://127.0.0.1:8095/deputy/settings")
+        self.assertEqual(req.get_header("Authorization"), "Bearer " + "x" * 32)
+        self.assertEqual(json.loads(req.data),
+                         {"settings": {"enabled": True, "approval_required": False}})
+
+    def test_update_settings_rejects_invalid(self):
+        for settings in ({"enabled": "yes"}, {"unknown_flag": True}, {}, {"enabled": 1}):
+            result = self.post({"action": "update_settings", "settings": settings})
+            self.assertEqual(result.status_code, 400, settings)
+        self.opener.assert_not_called()

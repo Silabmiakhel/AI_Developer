@@ -845,6 +845,7 @@ dependencies = [
  "moka",
  "mysql",
  "quick-xml",
+ "sha2",
  "sysinfo",
  "zip",
 ]

@@ -1,4 +1,4 @@
-﻿from django.contrib import admin
+from django.contrib import admin
 from django.urls import path
 from main.deputy_views import deputy_admin
 
@@ -14,6 +14,9 @@ from main.views import (
     api_kb_search,
     api_kb_settings,
     api_kb_upload,
+    api_model_evolution_export,
+    api_model_evolution_settings,
+    api_model_evolution_status,
     api_model_settings,
     api_model_status,
     deny_resources,
@@ -26,6 +29,9 @@ urlpatterns = [
     path('api/chat/', api_chat, name='api_chat'),
     path('api/model-status/', api_model_status, name='api_model_status'),
     path('api/model-settings/', api_model_settings, name='api_model_settings'),
+    path('api/model-evolution/status/', api_model_evolution_status, name='api_model_evolution_status'),
+    path('api/model-evolution/settings/', api_model_evolution_settings, name='api_model_evolution_settings'),
+    path('api/model-evolution/export/', api_model_evolution_export, name='api_model_evolution_export'),
     path('api/kb-settings/', api_kb_settings, name='api_kb_settings'),
     path('api/kb/resources/', api_kb_resources, name='api_kb_resources'),
     path('api/kb/upload/', api_kb_upload, name='api_kb_upload'),

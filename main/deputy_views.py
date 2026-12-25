@@ -137,6 +137,20 @@ def deputy_admin(request):
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError()
+        if data.get("action") == "update_settings":
+            # Staff policy-flag update: partial booleans only, forwarded to
+            # the token-gated Rust route which re-validates and persists
+            # them as `deputy.*` KV settings. No cycle approval applies here;
+            # staff + CSRF + the deputy bearer token are the controls.
+            allowed = ("enabled", "automatic_learning", "weight_training",
+                       "teacher_authorization_required", "kb_evidence_required",
+                       "validation_required", "approval_required")
+            settings = data.get("settings")
+            if (not isinstance(settings, dict) or not settings
+                    or any(key not in allowed or not isinstance(value, bool)
+                           for key, value in settings.items())):
+                return _error("Invalid deputy settings", 400)
+            return _core_request("/deputy/settings", {"settings": settings})
         approval = data.get("approval")
         if not isinstance(approval, dict) or any(approval.get(k) is not True for k in APPROVAL_KEYS):
             return _error("Explicit cycle approval required", 403)
