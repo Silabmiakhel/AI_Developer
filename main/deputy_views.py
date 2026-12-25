@@ -1,6 +1,7 @@
 """Staff-only bridge to the local Rust Deputy. No scientific logic here."""
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
@@ -64,6 +65,9 @@ def _core_request(path, payload=None):
             result = json.loads(raw)
             if not isinstance(result, dict):
                 return _error("Invalid Deputy response", 502)
+            if payload is not None and payload.get("action") == "synthesize_typed":
+                if not _valid_synthesis_report(result):
+                    return _error("Invalid typed synthesis report", 502)
             return JsonResponse(result, status=response.status)
     except urllib.error.HTTPError as exc:
         status = exc.code if exc.code in (400, 403, 409, 503) else 502
@@ -71,6 +75,35 @@ def _core_request(path, payload=None):
         return _error("Deputy core rejected request", status)
     except (OSError, ValueError, UnicodeError):
         return _error("Deputy core unavailable or invalid response", 502)
+
+
+def _valid_synthesis_report(result):
+    if result.get("ok") is not True or result.get("automatic_learning") is not False:
+        return False
+    summary, claims = result.get("summary"), result.get("claims")
+    if not isinstance(summary, dict) or not isinstance(claims, list) or len(claims)>1024:
+        return False
+    def count(value):
+        return type(value) is int and 0 <= value <= 1048576
+    if any(not count(summary.get(k)) for k in (
+        "books", "chunks", "evidence", "claims", "derived_from", "supports", "related_to", "contradicts"
+    )) or summary["claims"] != len(claims):
+        return False
+    seen = set()
+    for claim in claims:
+        if not isinstance(claim, dict):
+            return False
+        identity = claim.get("claim_id")
+        if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{128}", identity) or identity in seen:
+            return False
+        seen.add(identity)
+        if claim.get("status") not in ("uncontested", "contested", "unsupported"):
+            return False
+        if any(not count(claim.get(k)) for k in (
+            "supporting_books", "supporting_evidence", "direct_contradictions", "evidence_contradictions"
+        )):
+            return False
+    return True
 
 
 def _selection(value):

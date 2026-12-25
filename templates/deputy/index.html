@@ -6,6 +6,89 @@
     {% endfor %}
   </nav>
   <div class="panel-body">
+    {% if request.user.is_authenticated and request.user.is_active %}
+    {% if request.user.is_staff or request.user.is_superuser %}
+    <section aria-labelledby="typed-title" style="margin-top:24px">
+      <h2 id="typed-title">Typed Evidence &amp; Claim Synthesis</h2>
+      <p>Read-only scientific experiment. Automatic learning: <strong>Disabled (false)</strong>. No training or policy publication.</p>
+      <form id="typed-form" action="{% url 'deputy_admin' %}" method="post">
+        {% csrf_token %}
+        <label for="typed-selections">Approved book and Fast A&amp;Q approval IDs (one pair per line, separated by a comma)</label>
+        <textarea id="typed-selections" rows="4" required maxlength="78000" style="display:block;width:100%" placeholder="book-id, approval-id"></textarea>
+        <label for="typed-threshold">Cosine threshold (millionths)</label>
+        <input id="typed-threshold" type="number" min="1" max="1000000" step="1" value="900000" required>
+        <fieldset>
+          <legend>Explicit approval (all required)</legend>
+          <label><input type="checkbox" name="teacher_authorized" required> Teacher authorization verified</label><br>
+          <label><input type="checkbox" name="kb_evidence_verified" required> KB evidence verified</label><br>
+          <label><input type="checkbox" name="validation_approved" required> Validation approved</label><br>
+          <label><input type="checkbox" name="experiment_approved" required> Experiment approved</label><br>
+          <label><input type="checkbox" name="approved" required> Execute this synthesis now</label>
+        </fieldset>
+        <button type="submit">Run typed synthesis</button>
+      </form>
+      <p id="typed-message" role="status" aria-live="polite"></p>
+      <div id="typed-report" hidden>
+        <h3>Summary</h3><dl id="typed-summary"></dl>
+        <h3>Claim reports</h3>
+        <p>Uncontested means no recorded contradiction, not proof of truth.</p>
+        <div style="overflow-x:auto"><table><thead><tr><th>Claim ID</th><th>Books</th><th>Evidence</th><th>Direct contradictions</th><th>Evidence contradictions</th><th>Status</th></tr></thead><tbody id="typed-claims"></tbody></table></div>
+      </div>
+    </section>
+    <script>
+    (() => {
+      const form = document.getElementById('typed-form');
+      const message = document.getElementById('typed-message');
+      const report = document.getElementById('typed-report');
+      const summary = document.getElementById('typed-summary');
+      const claims = document.getElementById('typed-claims');
+      const button = form.querySelector('button');
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (button.disabled) return;
+        report.hidden = true;
+        summary.replaceChildren(); claims.replaceChildren();
+        button.disabled = true;
+        message.textContent = 'Running synthesis…';
+        try {
+          const selections = document.getElementById('typed-selections').value.trim().split(/\r?\n/).filter(line => line.trim()).map(line => {
+            const pair = line.split(',').map(s => s.trim());
+            if (pair.length !== 2 || pair.some(s => !s || s.length > 36)) throw new Error('Invalid book / approval pair.');
+            return {book_id: pair[0], approval_id: pair[1]};
+          });
+          if (!selections.length || selections.length > 1024) throw new Error('Select 1–1024 books.');
+          const approval = {};
+          for (const key of ['teacher_authorized','kb_evidence_verified','validation_approved','experiment_approved']) approval[key] = form.elements[key].checked;
+          const response = await fetch(form.action, {
+            method: 'POST', credentials: 'same-origin',
+            headers: {'Content-Type':'application/json','X-CSRFToken':form.elements.csrfmiddlewaretoken.value},
+            body: JSON.stringify({action:'synthesize_typed',approved:form.elements.approved.checked,approval,selections,threshold_ppm:Number(document.getElementById('typed-threshold').value)})
+          });
+          const data = await response.json();
+          if (!response.ok || data.ok !== true || data.automatic_learning !== false) throw new Error('Synthesis rejected or unavailable.');
+          for (const [key,label] of Object.entries({books:'Books',chunks:'Chunks',evidence:'Evidence',claims:'Claims',derived_from:'DerivedFrom',supports:'Supports',related_to:'Cosine links',contradicts:'Contradictions'})) {
+            const dt = document.createElement('dt'), dd = document.createElement('dd');
+            dt.textContent = label; dd.textContent = String(data.summary[key]); summary.append(dt,dd);
+          }
+          for (const claim of data.claims) {
+            const tr = document.createElement('tr');
+            for (const key of ['claim_id','supporting_books','supporting_evidence','direct_contradictions','evidence_contradictions','status']) {
+              const td = document.createElement('td'); td.textContent = String(claim[key]); td.style.overflowWrap = 'anywhere'; tr.append(td);
+            }
+            claims.append(tr);
+          }
+          report.hidden = false; message.textContent = 'Synthesis completed. Automatic learning remains disabled.';
+        } catch (error) {
+          message.textContent = 'Synthesis failed: ' + error.message;
+        } finally {
+          button.disabled = false;
+          for (const checkbox of form.querySelectorAll('input[type=checkbox]')) checkbox.checked = false;
+        }
+      });
+    })();
+    </script>
+    {% endif %}
+    {% endif %}
     {% if not deputy_ready %}
     <p class="settings-note" role="status">Deputy configuration unavailable. Check the Rust core.</p>
     {% else %}
