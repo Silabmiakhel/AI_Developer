@@ -5,7 +5,27 @@ const K:usize=32;
 const EDGE_CAP:usize=128;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Route{Inline,Sparse,Dense}
-struct Probe{nodes:[NodeId;K],len:usize,cursor:usize,edge:usize,scanned:usize}
+pub(super) struct Probe{pub(super) nodes:[NodeId;K],pub(super) len:usize,pub(super) cursor:usize,pub(super) edge:usize,scanned:usize}
+pub(super) fn probe(g:&CsrStorage,root:NodeId,limit:usize)->Result<Probe,&'static str>{
+    if g.neighbors(root).is_none(){return Err("unknown root");}
+    let cap=limit.min(g.node_count());if cap==0{return Err("visit limit");}
+    let mut p=Probe{nodes:[root;K],len:1,cursor:0,edge:0,scanned:0};
+    'probe:while p.cursor<p.len{
+        let row=g.neighbors(p.nodes[p.cursor]).ok_or("unknown node")?;
+        while p.edge<row.len(){
+            if p.scanned==EDGE_CAP{break 'probe;}
+            let child=row[p.edge];p.scanned+=1;
+            if !p.nodes[..p.len].contains(&child){
+                if p.len==cap{return Err("visit limit");}
+                if p.len==K{break 'probe;}
+                p.nodes[p.len]=child;p.len+=1;
+            }
+            p.edge+=1;
+        }
+        p.cursor+=1;p.edge=0;
+    }
+    Ok(p)
+}
 struct Output{nodes:Vec<NodeId>,_lease:Reservation}
 enum Nodes{Inline(Probe),Heap(Output)}
 struct ResultNodes{nodes:Nodes,route:Route,discovered:usize,scanned:usize}
@@ -40,23 +60,8 @@ impl Table{
     }
 }
 fn run(g:&CsrStorage,root:NodeId,limit:usize,l:&Arc<ResourceLedger>,forced:Option<Route>)->Result<ResultNodes,&'static str>{
-    if g.neighbors(root).is_none(){return Err("unknown root");}
-    let cap=limit.min(g.node_count());if cap==0{return Err("visit limit");}
-    let mut p=Probe{nodes:[root;K],len:1,cursor:0,edge:0,scanned:0};
-    'probe:while p.cursor<p.len{
-        let row=g.neighbors(p.nodes[p.cursor]).ok_or("unknown node")?;
-        while p.edge<row.len(){
-            if p.scanned==EDGE_CAP{break 'probe;}
-            let child=row[p.edge];p.scanned+=1;
-            if !p.nodes[..p.len].contains(&child){
-                if p.len==cap{return Err("visit limit");}
-                if p.len==K{break 'probe;}
-                p.nodes[p.len]=child;p.len+=1;
-            }
-            p.edge+=1;
-        }
-        p.cursor+=1;p.edge=0;
-    }
+    let p=probe(g,root,limit)?;
+    let cap=limit.min(g.node_count());
     let discovered=p.len;let scanned=p.scanned;
     if p.cursor==p.len{return Ok(ResultNodes{nodes:Nodes::Inline(p),route:Route::Inline,discovered,scanned});}
     // Local edge/discovery ratio and graph scale are heuristic signals only.
