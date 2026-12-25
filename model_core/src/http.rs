@@ -135,3 +135,77 @@ fn extract_param(header: &str, key: &str) -> Option<String> {
     let end = rest.find('"')?;
     Some(rest[..end].to_string())
 }
+
+// Internal Deputy administrative route. Disabled unless a dedicated secret is configured.
+// Loopback only; never trusts forwarded addresses. No policy is automatically applied.
+pub(crate) fn deputy_route(method: &str, path: &str, body: &[u8], headers: &str,
+    loopback: bool, secret: &str) -> Option<(String, String, String)> {
+    let response = |status: &str, body: String| (status.to_owned(), "application/json; charset=utf-8".to_owned(), body);
+    let error = |status: &str, message: &str| response(status, format!(r#"{{"error":"{}"}}"#, message));
+    if (method, path) == ("GET", "/deputy/settings") {
+        return Some(response("200 OK", crate::deputy::settings_json()));
+    }
+    if (method, path) != ("POST", "/deputy/evidence-cycle") { return None; }
+    let mut auth = headers.lines().skip(1).filter_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case("authorization").then_some(value.trim())
+    });
+    let token = auth.next().and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    let matches = token.len() == secret.len() && token.bytes().zip(secret.bytes())
+        .fold(0u8, |diff, (a,b)| diff | (a ^ b)) == 0;
+    if !loopback || secret.len() < 32 || !matches || auth.next().is_some() {
+        return Some(error("403 Forbidden", "Deputy authorization required"));
+    }
+    if body.len() > 256 * 1024 { return Some(error("400 Bad Request", "Cycle body too large")); }
+    // Bound nesting before invoking the recursive stdlib JSON parser.
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    for &b in body {
+        if quoted {
+            if escaped { escaped = false; }
+            else if b == b'\\' { escaped = true; }
+            else if b == b'"' { quoted = false; }
+        } else {
+            match b {
+                b'"' => quoted = true,
+                b'{' | b'[' => { depth += 1; if depth > 8 { return Some(error("400 Bad Request", "JSON nesting limit")); } }
+                b'}' | b']' => { depth = depth.saturating_sub(1); }
+                _ => {}
+            }
+        }
+    }
+    let Some(root) = std::str::from_utf8(body).ok().and_then(crate::json::Json::parse) else {
+        return Some(error("400 Bad Request", "Invalid JSON"));
+    };
+    let Some(a) = root.get("approval") else { return Some(error("403 Forbidden", "Cycle approval required")); };
+    let approval = crate::deputy::CycleApproval {
+        teacher_authorized: a.get_bool("teacher_authorized") == Some(true),
+        kb_evidence_verified: a.get_bool("kb_evidence_verified") == Some(true),
+        validation_approved: a.get_bool("validation_approved") == Some(true),
+        experiment_approved: a.get_bool("experiment_approved") == Some(true),
+    };
+    if !approval.is_approved() { return Some(error("403 Forbidden", "Cycle approval required")); }
+    fn integer(v: &crate::json::Json) -> Option<u64> {
+        v.as_f64().filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= 9007199254740991.0).map(|n| n as u64)
+    }
+    let parsed = (|| {
+        let generation = integer(root.get("expected_generation")?)?;
+        let limit = usize::try_from(integer(root.get("limit")?)?).ok()?;
+        let names = root.get_array("names")?.iter().map(|v| v.as_str()).collect::<Option<Vec<_>>>()?;
+        let relations = root.get_array("relations")?.iter().map(|v| {
+            let pair = v.as_array()?;
+            if pair.len() != 2 { return None; }
+            Some((pair[0].as_str()?, pair[1].as_str()?))
+        }).collect::<Option<Vec<_>>>()?;
+        let roots = root.get_array("roots")?.iter().map(|v| usize::try_from(integer(v)?).ok()).collect::<Option<Vec<_>>>()?;
+        Some((generation, limit, names, relations, roots))
+    })();
+    let Some((generation, limit, names, relations, roots)) = parsed else {
+        return Some(error("400 Bad Request", "Invalid cycle fields"));
+    };
+    Some(match crate::deputy::run_governed_evidence_cycle(&approval, generation, &names, &relations, &roots, limit) {
+        Ok(r) => response("200 OK", r.to_json()),
+        Err(_) => error("400 Bad Request", "Cycle failed or snapshot generation stale"),
+    })
+}

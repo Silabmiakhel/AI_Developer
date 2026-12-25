@@ -154,8 +154,17 @@ fn main() {
 
 fn handle_client(mut stream: TcpStream, state: Arc<Mutex<AppState>>) {
     let (method, path, body, headers) = read_http_request(&mut stream).unwrap_or_default();
-    CLIENT_HEADERS.with(|h| *h.borrow_mut() = headers);
-    let (status, content_type, resp_body) = route(&method, &path, &body, &state);
+    let loopback = stream.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
+    let secret = if path == "/deputy/evidence-cycle" {
+        std::env::var("MADAR_DEPUTY_ADMIN_TOKEN").unwrap_or_default()
+    } else { String::new() };
+    let (status, content_type, resp_body) = if let Some(response) =
+        http::deputy_route(&method, &path, &body, &headers, loopback, &secret) {
+        response
+    } else {
+        CLIENT_HEADERS.with(|h| *h.borrow_mut() = headers);
+        route(&method, &path, &body, &state)
+    };
     write_http_response(&mut stream, &status, &content_type, resp_body.as_bytes());
 }
 

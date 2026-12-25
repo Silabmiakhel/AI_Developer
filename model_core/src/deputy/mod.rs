@@ -61,8 +61,7 @@ pub(crate) fn run_governed_evidence_cycle(
     approval: &CycleApproval, expected_generation: u64, names: &[&str],
     relations: &[(&str, &str)], roots: &[usize], limit: usize,
 ) -> Result<CycleReport, &'static str> {
-    if !(approval.teacher_authorized && approval.kb_evidence_verified
-        && approval.validation_approved && approval.experiment_approved) {
+    if !approval.is_approved() {
         add(&REJECTED, 1);
         return Err("evidence cycle not approved");
     }
@@ -96,4 +95,21 @@ pub fn status_json() -> String {
         REJECTED.load(Ordering::Relaxed), ATTEMPTS.load(Ordering::Relaxed),
         FALLBACKS.load(Ordering::Relaxed), DENIALS.load(Ordering::Relaxed),
         EXPERIMENT_US.load(Ordering::Relaxed))
+}
+
+impl CycleApproval {
+    pub(crate) fn is_approved(&self) -> bool {
+        self.teacher_authorized && self.kb_evidence_verified &&
+            self.validation_approved && self.experiment_approved
+    }
+}
+impl CycleReport {
+    pub(crate) fn to_json(&self) -> String {
+        let e = &self.experiment;
+        let p = &e.candidate;
+        format!(r#"{{"ok":true,"snapshot_generation":{},"base_policy_version":{},"attempts":{},"sparse_fallbacks":{},"budget_denials":{},"publication_us":{},"experiment_us":{},"candidate":{{"max_dense_bytes":{},"max_dense_nodes":{},"min_discovered":{},"min_scanned":{}}},"policy_applied":false}}"#,
+            e.snapshot_generation, e.base_policy_version, e.attempts, e.sparse_fallbacks,
+            e.budget_denials, self.publication_us, self.experiment_us,
+            p.max_dense_bytes, p.max_dense_nodes, p.min_discovered, p.min_scanned)
+    }
 }
