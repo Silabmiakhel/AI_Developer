@@ -140,7 +140,7 @@ pub(crate) fn split_dataset(rows:Vec<(String,String,String)>)->Result<(String,St
     }
     Ok((train,eval,languages))
 }
-pub(crate) fn write_dataset(dir:&Path,rows:Vec<(String,String,String)>,hash:impl Fn(&str)->Result<String,String>)->Result<DatasetStats,String>{
+pub(crate) fn write_dataset(dir:&Path,rows:Vec<(String,String,String)>,hash:impl FnOnce(&str)->Result<String,String>)->Result<DatasetStats,String>{
     let (train,eval,languages)=split_dataset(rows)?;
     let digest=hash(&format!("madar-dataset-v1\n{}\n{}{}",train.len(),train,eval))?;
     // Fresh directory only: never overwrite an existing export.
