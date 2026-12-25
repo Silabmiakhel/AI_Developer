@@ -93,6 +93,14 @@ impl CsrStorage {
         if memory.admission_bytes>budget { return Err("workspace budget"); }
         let remaining=memory.bfs_phase_bytes;
         let affected=self.affected_dense(root,limit,remaining)?;
+        self.finish_impact_order(affected)
+    }
+
+    // FN-UEGDI-076: shared Kahn phase; caller supplies complete BFS closure
+    // on this CSR and admits the entire order workspace before allocation.
+    pub(super) fn finish_impact_order(&self, affected:Vec<NodeId>)
+        -> Result<Vec<NodeId>, &'static str>
+    {
         let mut degree=zeroed(self.node_count(),usize::MAX)?;
         for &id in &affected { degree[id.index()]=0; }
         for &id in &affected {
