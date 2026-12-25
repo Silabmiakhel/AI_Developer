@@ -60,7 +60,7 @@ impl Table{
     }
 }
 #[derive(Clone,Copy,Debug)]
-pub(super) struct SelectionPolicy{
+pub struct SelectionPolicy{
     pub max_dense_bytes:usize,
     pub max_dense_nodes:usize,
     pub min_discovered:usize,

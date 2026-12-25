@@ -78,28 +78,65 @@ mod tests {
 
 // OPT-07.G.2: process-wide observation and immutable policy snapshots.
 use arc_swap::ArcSwap;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, atomic::{AtomicU64, Ordering}};
 use execution_telemetry::ExecutionTelemetry;
-use micro_probe_resume::SelectionPolicy;
+pub use micro_probe_resume::SelectionPolicy;
 
 static TELEMETRY: ExecutionTelemetry = ExecutionTelemetry::new();
 static POLICY: LazyLock<ArcSwap<SelectionPolicy>> =
     LazyLock::new(|| ArcSwap::from_pointee(SelectionPolicy::default()));
+
+// High bit reserves the publication slot; competing writers fail rather than block.
+static POLICY_VERSION: AtomicU64 = AtomicU64::new(1);
+const PUBLISHING: u64 = 1 << 63;
+
+/// Internal governance boundary: callers must obtain approval and validate KB evidence
+/// before invoking this hook. This function validates structural policy bounds only.
+/// No automatic Deputy learning or production routing is enabled.
+pub fn update_policy(next: SelectionPolicy) -> Result<u64, &'static str> {
+    if next.max_dense_bytes == 0 || next.max_dense_nodes == 0 {
+        return Err("zero policy ceiling");
+    }
+    if next.min_discovered > 32 || next.min_scanned > 128
+        || next.min_discovered > next.max_dense_nodes {
+        return Err("invalid probe threshold");
+    }
+    let current = POLICY_VERSION.load(Ordering::Acquire);
+    if current & PUBLISHING != 0 { return Err("policy publication busy"); }
+    if current == PUBLISHING - 1 { return Err("policy version exhausted"); }
+    let next = Arc::new(next);
+    POLICY_VERSION.compare_exchange(current, current | PUBLISHING,
+        Ordering::AcqRel, Ordering::Acquire).map_err(|_| "policy publication busy")?;
+    POLICY.store(next);
+    let version = current + 1;
+    POLICY_VERSION.store(version, Ordering::Release);
+    Ok(version)
+}
+
+fn versioned_policy_snapshot() -> (u64, Arc<SelectionPolicy>) {
+    loop {
+        let before = POLICY_VERSION.load(Ordering::Acquire);
+        if before & PUBLISHING != 0 { std::thread::yield_now(); continue; }
+        let policy = policy_snapshot();
+        let after = POLICY_VERSION.load(Ordering::Acquire);
+        if before == after { return (before, policy); }
+    }
+}
 
 fn telemetry() -> &'static ExecutionTelemetry { &TELEMETRY }
 fn policy_snapshot() -> Arc<SelectionPolicy> { POLICY.load_full() }
 
 pub fn status_json() -> String {
     let t = telemetry().snapshot();
-    let p = policy_snapshot();
+    let (version, p) = versioned_policy_snapshot();
     format!(
         concat!(
-            "{{\"live_routing\":false,\"leaf_hits\":{},\"stack_hits\":{},",
+            "{{\"live_routing\":false,\"policy_version\":{},\"leaf_hits\":{},\"stack_hits\":{},",
             "\"dense_resumes\":{},\"sparse_fallbacks\":{},\"budget_denials\":{},",
             "\"policy\":{{\"max_dense_bytes\":{},\"max_dense_nodes\":{},",
             "\"min_discovered\":{},\"min_scanned\":{}}}}}"
         ),
-        t.leaf_hits, t.stack_hits, t.dense_resumes, t.sparse_fallbacks,
+        version, t.leaf_hits, t.stack_hits, t.dense_resumes, t.sparse_fallbacks,
         t.budget_denials, p.max_dense_bytes, p.max_dense_nodes,
         p.min_discovered, p.min_scanned
     )
@@ -108,8 +145,11 @@ pub fn status_json() -> String {
 #[cfg(test)]
 mod live_status_tests {
     use super::*;
+    // Serialize tests that inspect or mutate the process-global policy.
+    pub(super) static TEST_POLICY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[test]
     fn evidence_status_wiring() {
+        let _guard = TEST_POLICY.lock().unwrap();
         let status = crate::kernel::status_json();
         let evidence = status_json();
         assert!(status.ends_with(&format!(",\"evidence\":{}}}", evidence)));
@@ -126,5 +166,42 @@ mod live_status_tests {
         assert!(evidence.contains(&format!("\"max_dense_bytes\":{}", p.max_dense_bytes)));
         assert!(Arc::ptr_eq(&p, &policy_snapshot()));
         assert!(std::ptr::eq(telemetry(), telemetry()));
+    }
+}
+
+#[cfg(test)]
+mod governed_policy_tests {
+    use super::*;
+    #[test]
+    fn governed_publication_contract() {
+        let _guard = super::live_status_tests::TEST_POLICY.lock().unwrap();
+        let (version, old) = versioned_policy_snapshot();
+        let invalid = SelectionPolicy { max_dense_bytes: 0, ..*old };
+        assert!(update_policy(invalid).is_err());
+        assert!(update_policy(SelectionPolicy { min_scanned: 129, ..*old }).is_err());
+        assert_eq!(versioned_policy_snapshot().0, version);
+        assert!(Arc::ptr_eq(&old, &policy_snapshot()));
+        let next = SelectionPolicy { max_dense_bytes: 4096, max_dense_nodes: 128,
+            min_discovered: 8, min_scanned: 16 };
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        let (v, p) = versioned_policy_snapshot();
+                        if v == version { assert!(Arc::ptr_eq(&old, &p)); }
+                        else {
+                            assert_eq!(v, version + 1);
+                            assert_eq!((p.max_dense_bytes, p.max_dense_nodes, p.min_discovered, p.min_scanned),
+                                (4096, 128, 8, 16));
+                        }
+                    }
+                });
+            }
+            assert_eq!(update_policy(next), Ok(version + 1));
+        });
+        let status = crate::json::Json::parse(&status_json()).unwrap();
+        assert_eq!(status.get_u64("policy_version"), Some(version + 1));
+        assert_eq!(status.get("policy").unwrap().get_u64("max_dense_bytes"), Some(4096));
+        assert_eq!(update_policy(*old), Ok(version + 2));
     }
 }
