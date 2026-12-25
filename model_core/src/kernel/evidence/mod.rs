@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod micro_probe_resume;
+#[cfg(test)]
 mod independent_calibration_benchmark;
 #[cfg(test)]
 mod offline_calibration;
