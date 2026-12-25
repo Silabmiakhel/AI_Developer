@@ -4,11 +4,11 @@ use super::{csr_storage::CsrStorage,interning::NodeId,micro_probe_resume::{probe
 use std::sync::Arc;
 const K:usize=32;
 #[derive(Debug,Copy,Clone,PartialEq,Eq)]
-enum Route{Leaf,Stack,Dense}
-enum Order{Inline{nodes:[NodeId;K],len:usize,route:Route},Heap{nodes:Vec<NodeId>,_lease:Reservation}}
+pub(super) enum Route{Leaf,Stack,Dense}
+pub(super) enum Order{Inline{nodes:[NodeId;K],len:usize,route:Route},Heap{nodes:Vec<NodeId>,_lease:Reservation}}
 impl Order{
-    fn as_slice(&self)->&[NodeId]{match self{Self::Inline{nodes,len,..}=>&nodes[..*len],Self::Heap{nodes,..}=>nodes}}
-    fn route(&self)->Route{match self{Self::Inline{route,..}=>*route,Self::Heap{..}=>Route::Dense}}
+    pub(super) fn as_slice(&self)->&[NodeId]{match self{Self::Inline{nodes,len,..}=>&nodes[..*len],Self::Heap{nodes,..}=>nodes}}
+    pub(super) fn route(&self)->Route{match self{Self::Inline{route,..}=>*route,Self::Heap{..}=>Route::Dense}}
 }
 // FN-UEGDI-077: FIFO Kahn over a complete probe closure, no heap.
 fn stack_order(g:&CsrStorage,p:&Probe)->Result<Order,&'static str>{
@@ -34,7 +34,7 @@ fn stack_order(g:&CsrStorage,p:&Probe)->Result<Order,&'static str>{
     Ok(Order::Inline{nodes:order,len,route:Route::Stack})
 }
 // FN-UEGDI-078: leaf/stack/dense dispatch with full order admission.
-fn adaptive(g:&CsrStorage,root:NodeId,limit:usize,l:&Arc<ResourceLedger>)->Result<Order,&'static str>{
+pub(super) fn adaptive(g:&CsrStorage,root:NodeId,limit:usize,l:&Arc<ResourceLedger>)->Result<Order,&'static str>{
     let row=g.neighbors(root).ok_or("unknown root")?;
     let cap=limit.min(g.node_count());if cap==0{return Err("visit limit");}
     if row.is_empty(){return Ok(Order::Inline{nodes:[root;K],len:1,route:Route::Leaf});}
