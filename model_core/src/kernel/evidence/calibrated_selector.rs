@@ -30,9 +30,7 @@ pub(super) struct CalibratedCandidate<'a>{
 
 // FN-UEGDI-071: no allocations, no traversal, no implicit fallback.
 pub(super) fn select_calibrated(f:&GraphFeatures,candidates:&[CalibratedCandidate<'_>;3])->Result<Selection,&'static str>{
-    if f.nodes==0 || f.visit_cap==0 || f.visit_cap>f.nodes ||
-        f.root_degree>=f.nodes || f.root_degree>f.edges{return Err("invalid features");}
-    if f.root_degree>=f.visit_cap{return Err("visit limit");}
+    f.validate()?;
     for (i,c) in candidates.iter().enumerate(){
         if candidates[..i].iter().any(|p|p.engine==c.engine){return Err("duplicate engine");}
         if c.profile.is_some_and(|p|p.engine!=c.engine){return Err("profile engine mismatch");}
