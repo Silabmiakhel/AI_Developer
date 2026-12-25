@@ -36,7 +36,7 @@ pub(crate) fn valid_version_tag(tag:&str)->bool{
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) struct LanguageMix{pub fa_af_ppm:u32,pub en_ppm:u32,pub ar_ppm:u32}
-impl Default for LanguageMix{fn default()->Self{Self{fa_af_ppm:500000,en_ppm:350000,ar_ppm:150000}}}
+impl Default for LanguageMix{fn default()->Self{Self{fa_af_ppm:333334,en_ppm:333333,ar_ppm:333333}}}
 impl LanguageMix{
     pub(crate) fn validate(self)->bool{u64::from(self.fa_af_ppm)+u64::from(self.en_ppm)+u64::from(self.ar_ppm)==1_000_000}
     pub(crate) fn json(self)->String{format!("{{\"fa-AF\":{},\"en\":{},\"ar\":{}}}",self.fa_af_ppm,self.en_ppm,self.ar_ppm)}
@@ -91,4 +91,78 @@ mod tests{
         assert!(build_madar_version_tag(0,"20261225").is_err());assert!(build_madar_version_tag(1000,"20261225").is_err());
         assert!(LanguageMix::default().validate());assert!(!LanguageMix{fa_af_ppm:u32::MAX,en_ppm:0,ar_ppm:0}.validate());
     }
+}
+
+use std::{collections::BTreeMap,path::{Path,PathBuf}};
+pub(crate) const DATASET_MAX_ROWS:usize=100_000;
+pub(crate) const DATASET_MAX_BYTES:usize=64*1024*1024;
+#[derive(Debug)]
+pub(crate) struct DatasetStats{
+    pub sample_count:usize,pub train_count:usize,pub eval_count:usize,
+    pub languages:BTreeMap<String,usize>,pub train_path:PathBuf,pub eval_path:PathBuf,pub sha256:String,
+}
+pub(crate) fn language_bucket(s:&str)->&'static str{
+    match s.trim().to_ascii_lowercase().as_str(){
+        "fa"|"fa-af"|"fa-ir"|"dari"|"persian"|"farsi"=>"fa-AF",
+        "en"|"en-us"|"en-gb"|"english"=>"en",
+        "ar"|"arabic"=>"ar",_=>"unknown",
+    }
+}
+pub(crate) fn book_line(text:&str)->Option<String>{
+    let t=text.trim();if t.chars().count()<50{return None;}
+    Some(format!("{{\"text\":{}}}",crate::json::json_string(t)))
+}
+pub(crate) fn experience_line(q:&str,a:&str)->Option<String>{
+    let (q,a)=(q.trim(),a.trim());if q.is_empty()||a.is_empty(){return None;}
+    Some(format!("{{\"messages\":[{{\"role\":\"user\",\"content\":{}}},{{\"role\":\"assistant\",\"content\":{}}}]}}",crate::json::json_string(q),crate::json::json_string(a)))
+}
+pub(crate) fn split_dataset(rows:Vec<(String,String,String)>)->Result<(String,String,BTreeMap<String,usize>),String>{
+    if rows.len()>DATASET_MAX_ROWS{return Err("dataset row limit exceeded".into());}
+    let mut unique=BTreeMap::new();let mut bytes=0usize;
+    for (hash,line,lang) in rows{
+        bytes=bytes.checked_add(line.len()+1).ok_or("dataset size overflow")?;
+        if bytes>DATASET_MAX_BYTES{return Err("dataset byte limit exceeded".into());}
+        if hash.len()!=64||!hash.bytes().all(|b|b.is_ascii_hexdigit()){return Err("invalid SHA-256".into());}
+        match unique.entry(hash){
+            std::collections::btree_map::Entry::Vacant(v)=>{v.insert((line,lang));}
+            std::collections::btree_map::Entry::Occupied(mut o)=>{
+                if o.get().0!=line{return Err("dataset hash collision".into());}
+                if lang<o.get().1{o.get_mut().1=lang;}
+            }
+        }
+    }
+    if unique.len()<2{return Err("at least two unique samples required".into());}
+    let eval_count=(unique.len()/20).max(1);
+    let mut train=String::new();let mut eval=String::new();let mut languages=BTreeMap::new();
+    for (i,(_, (line,lang))) in unique.into_iter().enumerate(){
+        *languages.entry(lang).or_insert(0)+=1;
+        let out=if i<eval_count{&mut eval}else{&mut train};out.push_str(&line);out.push('\n');
+    }
+    Ok((train,eval,languages))
+}
+pub(crate) fn write_dataset(dir:&Path,rows:Vec<(String,String,String)>,hash:impl Fn(&str)->Result<String,String>)->Result<DatasetStats,String>{
+    let (train,eval,languages)=split_dataset(rows)?;
+    let digest=hash(&format!("madar-dataset-v1\n{}\n{}{}",train.len(),train,eval))?;
+    // Fresh directory only: never overwrite an existing export.
+    std::fs::create_dir(dir).map_err(|e|e.to_string())?;
+    let train_path=dir.join("train.jsonl");let eval_path=dir.join("eval.jsonl");
+    let result=(||->Result<(),String>{
+        std::fs::write(&train_path,&train).map_err(|e|e.to_string())?;
+        std::fs::write(&eval_path,&eval).map_err(|e|e.to_string())?;Ok(())
+    })();
+    if let Err(e)=result{let _=std::fs::remove_dir_all(dir);return Err(e);}
+    let train_count=train.lines().count();let eval_count=eval.lines().count();
+    Ok(DatasetStats{sample_count:train_count+eval_count,train_count,eval_count,languages,train_path,eval_path,sha256:digest})
+}
+#[test]
+fn opt16_2_dedup_split_jsonl(){
+    let mut rows:Vec<_>=(0..20).map(|i|(format!("{:064x}",i),experience_line(&format!("question {}",i),"answer\n\"quoted\"").unwrap(),"en".to_owned())).collect();
+    rows.push(rows[0].clone());
+    let (train,eval,langs)=split_dataset(rows.clone()).unwrap();
+    assert_eq!((train.lines().count(),eval.lines().count()),(19,1));assert_eq!(langs["en"],20);
+    rows.reverse();assert_eq!(split_dataset(rows).unwrap(),(train.clone(),eval.clone(),langs));
+    for line in train.lines().chain(eval.lines()){assert!(crate::json::Json::parse(line).is_some());}
+    assert!(book_line("short").is_none());assert!(book_line(&"س".repeat(50)).is_some());
+    assert!(experience_line("","answer").is_none());
+    assert_eq!(LanguageMix::default().fa_af_ppm,333334);
 }

@@ -1,0 +1,14 @@
+# LLaMA-Factory template; resolve dataset registration and paths before use.
+model_name_or_path: Qwen/Qwen3.5-9B
+stage: sft
+do_train: true
+finetuning_type: lora
+lora_rank: 16
+lora_alpha: 32
+lora_target: all
+template: qwen
+dataset: madar_nightly_train
+eval_dataset: madar_nightly_eval
+learning_rate: 1.0e-4
+bf16: true
+output_dir: model_evolution/safetensors/nightly

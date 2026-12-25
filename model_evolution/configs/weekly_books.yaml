@@ -1,0 +1,10 @@
+# LLaMA-Factory template; full training requires independent hardware admission.
+model_name_or_path: Qwen/Qwen3.5-9B
+stage: pt
+do_train: true
+finetuning_type: full
+dataset: madar_weekly_train
+eval_dataset: madar_weekly_eval
+learning_rate: 1.0e-5
+bf16: true
+output_dir: model_evolution/safetensors/weekly
