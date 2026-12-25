@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod independent_calibration_benchmark;
+#[cfg(test)]
 mod offline_calibration;
 #[cfg(test)]
 mod selection_evaluation;
