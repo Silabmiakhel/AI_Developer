@@ -1,3 +1,4 @@
+pub(crate) mod typed_synthesis;
 pub(crate) mod live_snapshot;
 mod deputy_evaluation;
 mod execution_telemetry;

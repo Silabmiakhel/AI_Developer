@@ -1070,3 +1070,40 @@ impl Mysql {
         Ok(batches)
     }
 }
+
+impl Mysql {
+    /// Single statement snapshot. Only a current single-book approved answer
+    /// can license an exact extractive claim. No vector blob above 16 KiB is returned.
+    pub(crate) fn deputy_typed_sources(&self, book: &str, approval: &str)
+        -> Result<(String,String,Vec<crate::kernel::evidence::typed_synthesis::Source>),String> {
+        use crate::kernel::evidence::typed_synthesis::{Source,MAX_SOURCES};
+        type Row = (String,String,String,String,Option<Vec<u8>>,i32,String,String,u8);
+        let rows: Vec<Row> = self.conn()?.exec(
+            r#"SELECT COALESCE(b.content_hash,''),SHA2(a.answer,256),k.id,SHA2(k.text,256),
+                CASE WHEN OCTET_LENGTH(v.vector)<=16384 THEN v.vector ELSE NULL END,
+                v.dim,COALESCE(v.model_id,''),COALESCE(v.model_version,''),
+                IF(BINARY k.text=BINARY a.answer,1,0)
+            FROM knowledge_books b JOIN knowledge_chunks k ON k.book_id=b.id
+            JOIN knowledge_vectors v ON v.chunk_id=k.id
+            JOIN fast_aq_entries a ON a.id=?
+            WHERE b.id=? AND b.status='indexed' AND b.indexed_at IS NOT NULL
+              AND a.status='approved' AND a.approved_at IS NOT NULL
+              AND a.approved_by IS NOT NULL AND TRIM(a.approved_by)<>''
+              AND b.updated_at<a.approved_at AND b.indexed_at<a.approved_at
+              AND JSON_TYPE(a.evidence_json)='ARRAY' AND JSON_LENGTH(a.evidence_json)=1
+              AND JSON_CONTAINS(a.evidence_json,JSON_QUOTE(b.id))
+              AND v.dtype='float32'
+            ORDER BY k.id,v.id LIMIT ?"#,(approval,book,(MAX_SOURCES+1) as u64))
+            .map_err(|e|e.to_string())?;
+        if rows.is_empty() || rows.len()>MAX_SOURCES { return Err("typed source count bounds".into()); }
+        let book_digest=rows[0].0.clone();
+        let answer_digest=rows[0].1.clone();
+        let mut sources=Vec::with_capacity(rows.len());
+        for (bd,ad,chunk,digest,vector,dim,model,version,exact) in rows {
+            if bd!=book_digest || ad!=answer_digest { return Err("inconsistent typed source".into()); }
+            sources.push(Source{chunk,digest,vector:vector.ok_or("vector byte bounds")?,
+                dim:usize::try_from(dim).map_err(|_|"invalid vector dimension")?,model,version,exact_answer:exact==1});
+        }
+        Ok((book_digest,answer_digest,sources))
+    }
+}

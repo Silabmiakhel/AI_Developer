@@ -1,4 +1,5 @@
 //! Initial Deputy policy configuration. No training engine is enabled.
+pub(crate) mod typed_synthesis;
 pub fn settings_json() -> String {
     format!(r#"{{"ok":true,"settings":{{"enabled":false,"automatic_learning":false,"weight_training":false,"teacher_authorization_required":true,"kb_evidence_required":true,"validation_required":true,"approval_required":true,"persistent_memory_ready":false,"status":"not_configured"}},"evidence_cycles":{}}}"#, status_json())
 }
