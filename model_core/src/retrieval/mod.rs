@@ -123,3 +123,34 @@ impl SemanticCandidateRetriever for FaissMysqlHybridRetriever<'_>{
         Ok(self.retrieve_with_distances(q)?.0)
     }
 }
+
+pub struct GlobalFaissMysqlHybridRetriever<'a>{
+    pub db:&'a crate::mysql::Mysql,
+    pub index:&'a crate::faiss::FaissStore,
+}
+impl GlobalFaissMysqlHybridRetriever<'_>{
+    pub fn retrieve_with_distances(&self,q:&RetrievalQuery)->Result<(Vec<RetrievalCandidate>,BTreeMap<String,f32>),String>{
+        q.validate()?;
+        let mut hits=Vec::new();
+        if let Some(vector)=q.vector.as_ref(){
+            let mut raw=self.index.search(vector,200)?;
+            raw.sort_by(|a,b|a.1.total_cmp(&b.1).then_with(||a.0.cmp(&b.0)));
+            let mut seen=BTreeSet::new();
+            for (id,distance) in raw{
+                if !seen.insert(id.clone()){continue;}
+                if let Some(chunk)=self.db.get_chunk_by_id(&id)?{
+                    if q.allowed_book_ids.contains(&chunk.book_id){
+                        hits.push((id,distance));
+                        if hits.len()==MAX_TOP_K{break;}
+                    }
+                }
+            }
+        }
+        let mut query=q.clone();query.vector_ranked_chunk_ids=hits.iter().map(|(id,_)|id.clone()).collect();
+        let candidates=crate::mysql::MysqlLexicalHybridRetriever{db:self.db}.retrieve_candidates(&query)?;
+        Ok((candidates,hits.into_iter().collect()))
+    }
+}
+impl SemanticCandidateRetriever for GlobalFaissMysqlHybridRetriever<'_>{
+    fn retrieve_candidates(&self,q:&RetrievalQuery)->Result<Vec<RetrievalCandidate>,String>{Ok(self.retrieve_with_distances(q)?.0)}
+}

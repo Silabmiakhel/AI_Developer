@@ -271,6 +271,17 @@ pub struct Book {
     pub error_message: Option<String>,
 }
 
+static RETRIEVAL_EPOCH:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+static RETRIEVAL_FENCE:std::sync::RwLock<()>=std::sync::RwLock::new(());
+pub(crate) fn retrieval_read_fence()->Result<std::sync::RwLockReadGuard<'static,()>,String>{
+    RETRIEVAL_FENCE.read().map_err(|_|"retrieval fence poisoned".into())
+}
+pub(crate) fn retrieval_epoch()->u64{RETRIEVAL_EPOCH.load(std::sync::atomic::Ordering::SeqCst)}
+fn retrieval_write_fence()->Result<std::sync::RwLockWriteGuard<'static,()>,String>{
+    let guard=RETRIEVAL_FENCE.write().map_err(|_|"retrieval fence poisoned".to_owned())?;
+    RETRIEVAL_EPOCH.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+    Ok(guard)
+}
 pub struct Mysql {
     pool: Pool,
 }
@@ -482,6 +493,7 @@ impl Mysql {
     }
 
     pub fn set_book_active(&self, id: &str, active: bool) -> Result<bool, String> {
+        let _retrieval_write=retrieval_write_fence()?;
         let mut conn = self.conn()?;
         let mut tx = conn.start_transaction(mysql::TxOpts::default()).map_err(|e| e.to_string())?;
         let old: Option<bool> = tx.exec_first("SELECT is_active FROM knowledge_books WHERE id=? FOR UPDATE", (id,)).map_err(|e| e.to_string())?;
@@ -535,6 +547,7 @@ impl Mysql {
         error: Option<&str>,
         indexed: bool,
     ) -> Result<(), String> {
+        let _retrieval_write=retrieval_write_fence()?;
         let mut conn = self.conn()?;
         conn.exec_drop(
             "UPDATE knowledge_books
@@ -549,6 +562,7 @@ impl Mysql {
     }
 
     pub fn delete_book(&self, id: &str) -> Result<(), String> {
+        let _retrieval_write=retrieval_write_fence()?;
         // Child rows use ON DELETE CASCADE; the index file itself is removed by the caller.
         let mut conn = self.conn()?;
         let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
@@ -580,6 +594,7 @@ pub struct ChunkInsert {
 
 impl Mysql {
     pub fn insert_chunk_with_vector(&self, c: &ChunkInsert) -> Result<(), String> {
+        let _retrieval_write=retrieval_write_fence()?;
         let mut conn = self.conn()?;
         let vector_id = c.id.clone(); // reuse chunk id as vector id
         conn.exec_drop(
@@ -704,6 +719,7 @@ impl Mysql {
     }
 
     pub fn clear_book_chunks(&self, book_id: &str) -> Result<(), String> {
+        let _retrieval_write=retrieval_write_fence()?;
         let mut conn = self.conn()?;
         let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
         let canonical:Option<String>=tx.exec_first("SELECT id FROM knowledge_books WHERE id=? FOR UPDATE",(book_id,)).map_err(|e|e.to_string())?;
@@ -767,6 +783,7 @@ impl Mysql {
     }
 
     pub fn set_content_hash(&self, id: &str, hash: &str, model: &str, version: &str) -> Result<(), String> {
+        let _retrieval_write=retrieval_write_fence()?;
         let mut conn = self.conn()?;
         let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
         let canonical:Option<String>=tx.exec_first("SELECT id FROM knowledge_books WHERE id=? FOR UPDATE",(id,)).map_err(|e|e.to_string())?;
@@ -1923,4 +1940,52 @@ fn opt14_2_live_faiss_mysql_hybrid_search(){
     for id in &guard.ids{db.delete_book(id).unwrap();assert!(db.get_book(id).unwrap().is_none());}
     for id in [&a,&b,&c]{let n:Option<u64>=db.conn().unwrap().exec_first("SELECT COUNT(*) FROM knowledge_chunks WHERE id=?",(id,)).unwrap();assert_eq!(n,Some(0));}
     println!("[PASS] OPT14.2 FAISS hybrid FULLTEXT retrieval; [CLEANUP PASS]");
+}
+
+impl Mysql{
+    pub(crate) fn active_vector_count(&self)->Result<usize,String>{
+        let n:Option<u64>=self.conn()?.query_first("SELECT COUNT(*) FROM knowledge_vectors v JOIN knowledge_chunks c ON c.id=v.chunk_id JOIN knowledge_books b ON b.id=c.book_id WHERE b.is_active=TRUE").map_err(|e|e.to_string())?;
+        usize::try_from(n.ok_or("missing vector count")?).map_err(|e|e.to_string())
+    }
+}
+
+#[test]
+#[ignore = "Requires live MySQL and temporary database writes; run alone"]
+fn opt14_3_live_resident_global_hybrid_search(){
+    use crate::retrieval::{RetrievalQuery,SemanticCandidateRetriever,GlobalFaissMysqlHybridRetriever};
+    use std::sync::Arc;
+    let db=Arc::new(Mysql::new().unwrap());db.init_schema().unwrap();
+    // Global index must have a homogeneous dimension. Use the existing dimension if present.
+    let dim=db.get_vectors(None).unwrap().first().map(|v|v.2 as usize).unwrap_or(2);
+    assert!(dim>=2&&dim<=4096);
+    let book=simple_uuid();let chunk=simple_uuid();
+    let root=std::env::temp_dir().join(format!("madar-opt14-3-{}",simple_uuid()));
+    struct Guard<'a>{db:&'a Mysql,book:String,root:std::path::PathBuf}
+    impl Drop for Guard<'_>{fn drop(&mut self){let _=self.db.delete_book(&self.book);let _=std::fs::remove_dir_all(&self.root);}}
+    let guard=Guard{db:&db,book:book.clone(),root:root.clone()};
+    db.conn().unwrap().exec_drop("INSERT INTO knowledge_books (id,title,status,is_active) VALUES (?,?,'indexed',1)",(&book,"OPT14.3 fixture")).unwrap();
+    let mut vector=vec![0.0f32;dim];vector[0]=1.0;
+    let term=format!("madarresident{}",book.replace("-",""));
+    db.insert_chunk_with_vector(&ChunkInsert{id:chunk.clone(),book_id:book.clone(),chapter_id:None,section_id:None,chunk_index:0,page_number:None,chapter:None,heading:None,text:term.clone(),token_count:1,vector:vector.iter().flat_map(|v|v.to_le_bytes()).collect(),dim:dim as i32,model_id:None,model_version:None}).unwrap();
+    let pipe=crate::pipeline::Pipeline::new(db.clone(),root.clone()).unwrap();
+    let q=RetrievalQuery{text:term,vector:Some(vector),allowed_book_ids:[book.clone()].into_iter().collect(),top_k:50,vector_ranked_chunk_ids:vec![]};
+    let first;
+    {
+        let _fence=retrieval_read_fence().unwrap();
+        first=pipe.ensure_global_index().unwrap();
+        let second=pipe.ensure_global_index().unwrap();assert!(Arc::ptr_eq(&first,&second));
+        let engine=GlobalFaissMysqlHybridRetriever{db:&db,index:&first};
+        assert!(engine.retrieve_candidates(&q).unwrap().iter().any(|c|c.chunk_id==chunk));
+    }
+    db.set_book_active(&book,false).unwrap();
+    {
+        let _fence=retrieval_read_fence().unwrap();
+        let second=pipe.ensure_global_index().unwrap();assert!(!Arc::ptr_eq(&first,&second));
+        assert!(GlobalFaissMysqlHybridRetriever{db:&db,index:&second}.retrieve_candidates(&q).unwrap().is_empty());
+    }
+    pipe.rebuild_global_index().unwrap();
+    db.delete_book(&book).unwrap();assert!(db.get_book(&book).unwrap().is_none());
+    let n:Option<u64>=db.conn().unwrap().exec_first("SELECT COUNT(*) FROM knowledge_vectors WHERE chunk_id=?",(&chunk,)).unwrap();assert_eq!(n,Some(0));
+    drop(pipe);drop(guard);assert!(!root.exists());
+    println!("[PASS] OPT14.3 resident global cache; [CLEANUP PASS]");
 }

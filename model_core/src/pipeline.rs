@@ -157,7 +157,14 @@ pub struct SearchHit {
     pub page_number: i32,
 }
 
+struct ResidentGlobalIndex{
+    epoch:u64,count:usize,store:Arc<FaissStore>,
+}
+impl ResidentGlobalIndex{
+    fn matches(&self,epoch:u64,count:usize)->bool{self.epoch==epoch&&self.count==count}
+}
 pub struct Pipeline {
+    global_cache:Mutex<Option<ResidentGlobalIndex>>,
     pub db: Arc<Mysql>,
     pub root: PathBuf,
     pub settings: RwLock<KBSettings>,
@@ -173,6 +180,7 @@ impl Pipeline {
         }
         let settings = KBSettings::load(&db);
         Ok(Arc::new(Self {
+            global_cache:Mutex::new(None),
             db, root,
             settings: RwLock::new(settings),
             worker_tx: Mutex::new(None),
@@ -357,39 +365,47 @@ impl Pipeline {
     }
 
     /// Rebuild the global FAISS index directly from canonical MySQL vectors.
-    pub fn rebuild_global_index(&self) -> Result<(usize, usize), String> {
-        let s = self.settings.read().unwrap().clone();
-        let vectors = self.db.get_vectors(None)?;
-        let dim = vectors.first().map(|(_, _, d)| *d as usize).unwrap_or(s.dim());
-        let mut flat = Vec::with_capacity(vectors.len() * dim);
-        let mut ids = Vec::with_capacity(vectors.len());
-        for (id, blob, d) in &vectors {
-            let v = crate::embedding::bytes_to_vector(blob, *d as usize)?;
-            flat.extend_from_slice(&v);
-            ids.push(id.clone());
-        }
-        let mut store = FaissStore::new_with_kind(dim, s.index_kind())?;
-        if !ids.is_empty() { store.add(&flat, &ids)?; }
-        let path = self.global_index();
-        store.save(&path)?;
-        store.save_sidecars(&path)?;
-        // Persist vector count so search can detect staleness.
-        std::fs::write(self.indexes_dir().join("global.count"), format!("{}\n", vectors.len()))
-            .map_err(|e| e.to_string())?;
-        Ok((vectors.len(), dim))
+    pub fn rebuild_global_index(&self)->Result<(usize,usize),String>{
+        let _fence=crate::mysql::retrieval_read_fence()?;
+        let mut cache=self.global_cache.lock().map_err(|_|"global cache poisoned")?;
+        *cache=None;
+        let resident=self.build_resident_index()?;
+        let result=(resident.count,resident.store.dim());
+        *cache=Some(resident);Ok(result)
     }
 
-    /// Ensure global FAISS index matches MySQL vector count, rebuilding if stale.
-    fn ensure_global_index(&self) -> Result<FaissStore, String> {
-        let expected = self.db.get_vectors(None)?.len();
-        let count_file = self.indexes_dir().join("global.count");
-        let current = std::fs::read_to_string(&count_file).ok()
-            .and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(usize::MAX);
-        if self.global_index().exists() && current == expected {
-            return FaissStore::load(&self.global_index());
+    fn build_resident_index(&self)->Result<ResidentGlobalIndex,String>{
+        let s=self.settings.read().unwrap().clone();
+        let vectors=self.db.get_vectors(None)?;
+        let dim=vectors.first().map(|(_,_,d)|*d as usize).unwrap_or(s.dim());
+        let mut flat=Vec::new();
+        flat.try_reserve(vectors.len().checked_mul(dim).ok_or("vector size overflow")?).map_err(|e|e.to_string())?;
+        let mut ids=Vec::new();
+        for (id,blob,d) in &vectors{
+            if *d<=0||*d as usize!=dim{return Err("mixed vector dimensions".into());}
+            flat.extend(crate::embedding::bytes_to_vector(blob,dim)?);
+            ids.push(id.clone());
         }
-        self.rebuild_global_index()?;
-        FaissStore::load(&self.global_index())
+        let mut store=FaissStore::new_with_kind(dim,s.index_kind())?;
+        store.add(&flat,&ids)?;
+        let path=self.global_index();
+        store.save(&path)?;store.save_sidecars(&path)?;
+        std::fs::write(self.indexes_dir().join("global.count"),format!("{}\n",ids.len())).map_err(|e|e.to_string())?;
+        Ok(ResidentGlobalIndex{epoch:crate::mysql::retrieval_epoch(),count:ids.len(),store:Arc::new(store)})
+    }
+
+    // Caller holds the retrieval read fence throughout search and hydration.
+    pub(crate) fn ensure_global_index(&self)->Result<Arc<FaissStore>,String>{
+        let epoch=crate::mysql::retrieval_epoch();
+        let count=self.db.active_vector_count()?;
+        let mut cache=self.global_cache.lock().map_err(|_|"global cache poisoned")?;
+        if let Some(resident)=cache.as_ref(){
+            if resident.matches(epoch,count){return Ok(Arc::clone(&resident.store));}
+        }
+        *cache=None;
+        let resident=self.build_resident_index()?;
+        if resident.count!=count{return Err("vector count changed during rebuild".into());}
+        let store=Arc::clone(&resident.store);*cache=Some(resident);Ok(store)
     }
 
     /// Grounded retrieval: embeds ONLY the user question, searches FAISS,
@@ -399,6 +415,7 @@ impl Pipeline {
         let s = self.settings.read().unwrap().clone();
         let qvec = self.embed(&[query.to_string()], embedder)?.into_iter().next()
             .ok_or_else(|| "query embedding failed".to_string())?;
+        let _fence=crate::mysql::retrieval_read_fence()?;
         if uses_hybrid_retrieval(&s.search_method){
             return self.search_hybrid(query,qvec,&s);
         }
@@ -459,18 +476,13 @@ impl Pipeline {
     }
 
     fn search_hybrid(&self,text:&str,vector:Vec<f32>,s:&KBSettings)->Result<Vec<SearchHit>,String>{
-        use crate::retrieval::{RetrievalQuery,FaissMysqlHybridRetriever};
+        use crate::retrieval::{RetrievalQuery,GlobalFaissMysqlHybridRetriever};
         let books=self.db.list_books()?;
         let allowed=books.iter().filter(|b|b.is_active&&b.status=="indexed").map(|b|b.id.clone()).collect();
         let q=RetrievalQuery{text:text.to_owned(),vector:Some(vector),allowed_book_ids:allowed,top_k:50,vector_ranked_chunk_ids:vec![]};
         q.validate()?;
-        let mut indexes=Vec::new();
-        for book in &q.allowed_book_ids{
-            let path=self.book_index_path(book);
-            if !path.exists(){return Err(format!("missing FAISS index for {}",book));}
-            indexes.push((book.clone(),FaissStore::load(&path)?));
-        }
-        let engine=FaissMysqlHybridRetriever{db:&self.db,indexes};
+        let store=self.ensure_global_index()?;
+        let engine=GlobalFaissMysqlHybridRetriever{db:&self.db,index:&store};
         let (candidates,distances)=engine.retrieve_with_distances(&q)?;
         let mut hits=Vec::new();
         let tokens:std::collections::HashSet<_>=crate::embedding::tokenize(text).into_iter().collect();
@@ -556,4 +568,14 @@ fn opt14_2_hybrid_score_and_method_routing(){
     assert_eq!(hybrid_ppm_score(0),0.0);
     assert_eq!(hybrid_ppm_score(500_000),0.5);
     assert_eq!(hybrid_ppm_score(1_000_000),1.0);
+}
+
+#[test]
+fn opt14_3_global_cache_invalidation_and_hybrid_fusion(){
+    let mut index=FaissStore::new(2).unwrap();
+    index.add(&[1.0,0.0],&["a".into()]).unwrap();
+    let resident=ResidentGlobalIndex{epoch:7,count:1,store:Arc::new(index)};
+    assert!(resident.matches(7,1));assert!(!resident.matches(8,1));assert!(!resident.matches(7,2));
+    assert_eq!(resident.store.search(&[1.0,0.0],200).unwrap()[0].0,"a");
+    assert_eq!(crate::retrieval::fuse_rrf_ppm(Some(1),Some(1)).unwrap(),1_000_000);
 }
