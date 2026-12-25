@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod graph_features;
+#[cfg(test)]
 mod generation_benchmark;
 #[cfg(test)]
 mod resource_benchmark;
