@@ -173,3 +173,78 @@ pub(crate) fn run_kb_rows(approval: &CycleApproval, generation: u64, book: &str,
     let relations: Vec<(&str,&str)> = edges.iter().map(|&(a,b)| (refs[a],refs[b])).collect();
     run_governed_evidence_cycle(approval,generation,&refs,&relations,&[0],limit)
 }
+
+pub(crate) fn validate_kb_selections(selections: &[(&str,&str)]) -> Result<(), &'static str> {
+    let mut seen = std::collections::HashSet::new();
+    if selections.is_empty() || selections.len()>1024 { return Err("KB book count bounds"); }
+    for &(book,approval) in selections {
+        if book.is_empty() || book.len()>36 || approval.is_empty() || approval.len()>36 ||
+            !seen.insert(book.to_ascii_lowercase()) {
+            return Err("invalid or duplicate KB selection");
+        }
+    }
+    Ok(())
+}
+
+/// A disjoint forest: each book is validated independently before offsets
+/// are applied. No cross-book edges or implicit semantic relationships.
+fn kb_multi_graph(batches: &[(String,Vec<KbRow>)])
+    -> Result<(Vec<String>,Vec<(usize,usize)>,Vec<usize>), &'static str> {
+    use crate::kernel::evidence::live_snapshot::{MAX_NODES,MAX_EDGES};
+    let mut names = Vec::new();
+    let mut edges = Vec::new();
+    let mut roots = Vec::new();
+    let mut books = std::collections::HashSet::new();
+    let mut identities = std::collections::HashSet::new();
+    if batches.is_empty() || batches.len()>1024 { return Err("KB book count bounds"); }
+    for (book,rows) in batches {
+        if !books.insert(book.to_ascii_lowercase()) { return Err("duplicate KB book"); }
+        if rows.len()>MAX_NODES-names.len() { return Err("KB node budget"); }
+        let (local,relations) = kb_graph(book,rows)?;
+        if relations.len()>MAX_EDGES-edges.len() { return Err("KB edge budget"); }
+        let offset = names.len();
+        roots.push(offset);
+        for name in local {
+            if !identities.insert(name.clone()) { return Err("duplicate KB identity"); }
+            names.push(name);
+        }
+        edges.extend(relations.into_iter().map(|(a,b)|(offset+a,offset+b)));
+    }
+    Ok((names,edges,roots))
+}
+
+pub(crate) fn run_kb_multi_cycle(db: &crate::mysql::Mysql, approval: &CycleApproval,
+    generation: u64, selections: &[(&str,&str)], limit: usize)
+    -> Result<CycleReport, &'static str> {
+    if !approval.is_approved() { return Err("cycle not approved"); }
+    validate_kb_selections(selections)?;
+    let batches = db.deputy_kb_rows_multi(selections).map_err(|_| "KB batch read failed")?;
+    let (names,edges,roots) = kb_multi_graph(&batches)?;
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let relations: Vec<(&str,&str)> = edges.iter().map(|&(a,b)|(refs[a],refs[b])).collect();
+    run_governed_evidence_cycle(approval,generation,&refs,&relations,&roots,limit)
+}
+
+#[cfg(test)]
+mod multi_book_tests {
+    use super::*;
+    fn book(id: &str) -> (String,Vec<KbRow>) {
+        (id.into(),vec![
+            ("book".into(),id.into(),"".into(),"".into(),"".into()),
+            ("chapter".into(),"shared".into(),"book".into(),id.into(),"".into()),
+        ])
+    }
+    #[test]
+    fn multi_book_forest_contract() {
+        let (names,edges,roots) = kb_multi_graph(&[book("a"),book("b")]).unwrap();
+        assert_eq!(roots,vec![0,2]);
+        assert_eq!(edges,vec![(0,1),(2,3)]);
+        assert_ne!(names[1],names[3]);
+        assert!(kb_multi_graph(&[book("a"),book("a")]).is_err());
+        let mut invalid = book("b");
+        invalid.1[1].3 = "a".into();
+        assert!(kb_multi_graph(&[book("a"),invalid]).is_err());
+        assert!(validate_kb_selections(&[("a","x"),("A","y")]).is_err());
+        assert!(validate_kb_selections(&[]).is_err());
+    }
+}

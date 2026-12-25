@@ -781,6 +781,11 @@ impl Mysql {
     pub(crate) fn deputy_kb_rows(&self, book: &str, approval: &str)
         -> Result<Vec<crate::deputy::KbRow>, String> {
         use crate::kernel::evidence::live_snapshot::MAX_NODES;
+        self.deputy_kb_rows_bounded(book, approval, MAX_NODES)
+    }
+
+    fn deputy_kb_rows_bounded(&self, book: &str, approval: &str, remaining: usize)
+        -> Result<Vec<crate::deputy::KbRow>, String> {
         let rows: Vec<(String,String,String,String,String)> = self.conn()?.exec(
             r#"SELECT n.kind,n.id,n.parent_kind,n.parent_id,n.payload
             FROM (
@@ -805,7 +810,7 @@ impl Mysql {
               AND JSON_TYPE(a.evidence_json)='ARRAY'
               AND JSON_CONTAINS(a.evidence_json,JSON_QUOTE(b.id))
             ORDER BY CASE n.kind WHEN 'book' THEN 0 WHEN 'chapter' THEN 1 WHEN 'section' THEN 2 ELSE 3 END,n.id
-            LIMIT ?"#, (book,book,book,book,approval,(MAX_NODES+1) as u64))
+            LIMIT ?"#, (book,book,book,book,approval,(remaining+1) as u64))
             .map_err(|e| e.to_string())?;
         Ok(rows)
     }
@@ -981,5 +986,29 @@ mod opt08_2_mysql_integration {
         fixture.cleanup().expect("Explicit cleanup failed");
         fixture.verify_cleanup().expect("Database cleanup verification failed");
         println!("[OPT-08.2] ALL CONTRACT CHECKS PASSED");
+    }
+}
+
+impl Mysql {
+    /// Each book requires its own explicit approval reference. Reads are bounded
+    /// cumulatively; each statement has its own database snapshot.
+    pub(crate) fn deputy_kb_rows_multi(&self, selections: &[(&str,&str)])
+        -> Result<Vec<(String,Vec<crate::deputy::KbRow>)>, String> {
+        use crate::kernel::evidence::live_snapshot::{MAX_NODES, MAX_EDGES};
+        crate::deputy::validate_kb_selections(selections).map_err(str::to_owned)?;
+        let mut remaining = MAX_NODES;
+        let mut edges = 0usize;
+        let mut batches = Vec::with_capacity(selections.len());
+        for &(book,approval) in selections {
+            let rows = self.deputy_kb_rows_bounded(book,approval,remaining)?;
+            if rows.is_empty() || rows.len()>remaining {
+                return Err("KB batch ineligible or exceeds node budget".into());
+            }
+            edges = edges.checked_add(rows.len()-1).ok_or("KB edge overflow")?;
+            if edges>MAX_EDGES { return Err("KB edge budget".into()); }
+            remaining -= rows.len();
+            batches.push((book.to_owned(),rows));
+        }
+        Ok(batches)
     }
 }
