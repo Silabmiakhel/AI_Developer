@@ -274,7 +274,7 @@ def api_kb_resources(request):
         return response
     resources = [_book_for_ui(b) for b in data['books']]
     return JsonResponse({'ok': True, 'resources': resources,
-        'index': {'chunks': sum(b.get('chunk_count') or 0 for b in resources)},
+        'index': {'version': None, 'chunks': sum(b.get('chunk_count') or 0 for b in resources)},
         'validity': {
             'stale_answers': AnswerRecord.objects.filter(status='stale').count(),
             'stale_packs': KnowledgePack.objects.filter(status='stale').count(),
@@ -307,6 +307,7 @@ def api_kb_upload(request):
     if len(files) > 1:
         fields.pop('title', None)
     uploaded, errors = [], []
+    processing_modes = []
     for f in files:
         name = os.path.basename(f.name or 'resource')
         if not f.size or os.path.splitext(name)[1].lower() not in {'.pdf', '.txt', '.docx'}:
@@ -326,11 +327,16 @@ def api_kb_upload(request):
             with urllib.request.urlopen(req, timeout=600) as resp:
                 data = json.loads(resp.read().decode('utf-8'))
             uploaded.extend(data.get('uploaded', []))
+            if data.get('uploaded'):
+                mode = (data.get('processing') or {}).get('background_processing')
+                processing_modes.append(mode if type(mode) is bool else None)
         except urllib.error.HTTPError as e:
             errors.append(f'{name}: Rust upload failed (HTTP {e.code}).')
         except Exception as e:
             errors.append(f'{name}: Rust upload outcome uncertain: {e}')
+    mode = processing_modes[0] if processing_modes and all(m == processing_modes[0] for m in processing_modes) else None
     return JsonResponse({'ok': bool(uploaded), 'uploaded': uploaded, 'errors': errors,
+                         'processing': {'background_processing': mode},
                          'error': '; '.join(errors) if not uploaded else ''},
                         status=200 if uploaded else 400)
 

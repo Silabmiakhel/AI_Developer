@@ -121,7 +121,7 @@
             <p class="chat-subtitle">Manage, upload, categorize and track scientific resources</p>
           </div>
           <div class="kb-header-meta">
-            <span class="chat-pill" id="kbIndexPill">Index v{{ kb_settings.index_version }} · {{ kb_resources|length }} resource(s)</span>
+            <span class="chat-pill" id="kbIndexPill">Index {% if kb_settings.index_version != None %}v{{ kb_settings.index_version }}{% else %}—{% endif %} · {{ kb_resources|length }} resource(s)</span>
             {% if kb_stale_answers or kb_stale_packs %}
             <span class="kb-stale-pill">{{ kb_stale_answers }} answer(s) / {{ kb_stale_packs }} pack(s) need review</span>
             {% endif %}
@@ -177,7 +177,7 @@
 
           <div class="kb-list-head">
             <h2>Resources</h2>
-            <span class="settings-note" id="kbCount">{{ kb_resources|length }} item(s) · index v{{ kb_settings.index_version }}</span>
+            <span class="settings-note" id="kbCount">{{ kb_resources|length }} item(s) · index {% if kb_settings.index_version != None %}v{{ kb_settings.index_version }}{% else %}—{% endif %}</span>
           </div>
           <div class="kb-table-wrap">
             <table class="kb-table">
@@ -202,11 +202,11 @@
                     <div class="kb-subline">{{ r.author }}{% if r.subject %} · {{ r.subject }}{% endif %}</div>
                     {% if r.error_message %}<div class="kb-error">{{ r.error_message }}</div>{% endif %}
                   </td>
-                  <td><span class="kb-cat">{{ r.get_category_display }}</span></td>
-                  <td>{{ r.get_language_display }}{% if r.edition %} · {{ r.edition }}{% endif %}</td>
+                  <td><span class="kb-cat">{{ r.get_category_display|default:'—' }}</span></td>
+                  <td>{{ r.get_language_display|default:'—' }}{% if r.edition %} · {{ r.edition }}{% endif %}</td>
                   <td class="kb-mono">{{ r.original_filename }}</td>
                   <td>{{ r.file_size }} B</td>
-                  <td><span class="kb-status kb-status-{{ r.status }}">{{ r.get_status_display }}</span><div class="kb-subline">v{{ r.index_version }}</div></td>
+                  <td><span class="kb-status kb-status-{{ r.status }}">{{ r.get_status_display }}</span><div class="kb-subline">{% if r.index_version != None %}v{{ r.index_version }}{% else %}—{% endif %}</div></td>
                   <td>{{ r.page_count }} / {{ r.chapter_count }} / {{ r.chunk_count }}</td>
                   <td><input type="checkbox" class="kb-active-toggle" data-id="{{ r.id }}" {% if r.is_active %}checked{% endif %} aria-label="Active"></td>
                   <td class="kb-actions">

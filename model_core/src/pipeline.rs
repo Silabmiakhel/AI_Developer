@@ -487,9 +487,15 @@ impl Pipeline {
             let (index_kind, indexing_date, _) = self.db.get_index_info(&b.id)
                 .ok().flatten().unwrap_or((String::new(), String::new(), 0));
             format!(
-                "{{\"book_id\":{},\"book_name\":{},\"file_type\":{},\"file_size\":{},\"total_pages\":{},\"total_chunks\":{},\"total_vectors\":{},\"embedding_model\":{},\"indexing_date\":{},\"status\":{},\"index_kind\":{},\"error_message\":{}}}",
+                "{{\"book_id\":{},\"book_name\":{},\"category\":{},\"language\":{},\"author\":{},\"subject\":{},\"edition\":{},\"original_filename\":{},\"file_type\":{},\"file_size\":{},\"total_pages\":{},\"total_chunks\":{},\"total_vectors\":{},\"embedding_model\":{},\"indexing_date\":{},\"status\":{},\"index_kind\":{},\"error_message\":{}}}",
                 json_string(&b.id),
                 json_string(&b.title),
+                crate::json::json_opt_str(&b.category),
+                crate::json::json_opt_str(&b.language),
+                crate::json::json_opt_str(&b.author),
+                crate::json::json_opt_str(&b.subject),
+                crate::json::json_opt_str(&b.edition),
+                crate::json::json_opt_str(&b.original_filename),
                 crate::json::json_opt_str(&b.file_type),
                 crate::json::json_opt_i64(&b.file_size),
                 b.total_pages, b.total_chunks, b.total_vectors,

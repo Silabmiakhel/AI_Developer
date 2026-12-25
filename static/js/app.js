@@ -276,6 +276,9 @@
     'auto_index_on_upload', 'rebuild_index_on_settings_change', 'index_format'
   ];
 
+  const kbDisplay = (value) => value === undefined || value === null || value === '' ? '—' : String(value);
+  const kbVersion = (value) => kbDisplay(value) === '—' ? '—' : `v${value}`;
+
   function applyKbSettings(s) {
     kbSettingsMap.forEach((k) => {
       const el = document.getElementById('kb_' + k);
@@ -283,7 +286,7 @@
       if (el.type === 'checkbox') el.checked = Boolean(s[k]);
       else el.value = s[k];
     });
-    if (kbIndexInfo) kbIndexInfo.textContent = `Version ${s.index_version} · format ${s.index_format}`;
+    if (kbIndexInfo) kbIndexInfo.textContent = `Version ${kbDisplay(s.index_version)} · format ${kbDisplay(s.index_format ?? s.index_kind)}`;
   }
 
   async function loadKbSettings() {
@@ -370,9 +373,9 @@
 
   function renderResources(resources, indexInfo, validity) {
     if (kbIndexPill && indexInfo) {
-      kbIndexPill.textContent = `Index v${indexInfo.version}${indexInfo.chunks !== undefined ? ` · ${indexInfo.chunks} chunk(s)` : ''}`;
+      kbIndexPill.textContent = `Index ${kbVersion(indexInfo.version)}${indexInfo.chunks !== undefined ? ` · ${indexInfo.chunks} chunk(s)` : ''}`;
     }
-    if (kbCount) kbCount.textContent = `${resources.length} item(s) · index v${indexInfo ? indexInfo.version : '?'}`;
+    if (kbCount) kbCount.textContent = `${resources.length} item(s) · index ${kbVersion(indexInfo?.version)}`;
     if (!kbResourcesBody) return;
     kbResourcesBody.innerHTML = '';
     if (!resources.length) {
@@ -385,18 +388,19 @@
       const tr = document.createElement('tr');
       tr.dataset.resourceId = r.id;
       const cell = (html) => { const td = document.createElement('td'); td.innerHTML = html; return td; };
-      const catLabel = { article: 'Article', book: 'Book', thesis: 'Thesis', report: 'Report', document: 'Document', other: 'Other' }[r.category] || r.category;
-      const langLabel = { fa: 'Persian', en: 'English', ar: 'Arabic', other: 'Other' }[r.language] || r.language;
+      const catLabel = { article: 'Article', book: 'Book', thesis: 'Thesis', report: 'Report', document: 'Document', other: 'Other' }[r.category] || kbDisplay(r.category);
+      const langLabel = { fa: 'Persian', en: 'English', ar: 'Arabic', other: 'Other' }[r.language] || kbDisplay(r.language);
       const statusLabel = { uploaded: 'Uploaded', extracting: 'Extracting', extracted: 'Extracted', processing: 'Processing', indexed: 'Indexed', failed: 'Failed' }[r.status] || r.status;
       tr.appendChild(cell(`<div class="kb-title"></div><div class="kb-subline"></div>${r.error_message ? '<div class="kb-error"></div>' : ''}`));
       tr.children[0].querySelector('.kb-title').textContent = r.title;
       tr.children[0].querySelector('.kb-subline').textContent = [r.author, r.subject].filter(Boolean).join(' · ');
       if (r.error_message) tr.children[0].querySelector('.kb-error').textContent = r.error_message;
-      tr.appendChild(cell(`<span class="kb-cat">${catLabel}</span>`));
-      tr.appendChild(cell(`${langLabel}${r.edition ? ' · ' + r.edition : ''}`));
+      const catCell = cell('<span class="kb-cat"></span>');
+      catCell.firstChild.textContent = catLabel; tr.appendChild(catCell);
+      const langCell = cell(''); langCell.textContent = `${langLabel}${r.edition ? ' · ' + r.edition : ''}`; tr.appendChild(langCell);
       const fileCell = cell(''); fileCell.className = 'kb-mono'; fileCell.textContent = r.original_filename; tr.appendChild(fileCell);
       tr.appendChild(cell(formatBytes(r.file_size)));
-      tr.appendChild(cell(`<span class="kb-status ${statusClass(r.status)}">${statusLabel}</span><div class="kb-subline">v${r.index_version || 0}</div>`));
+      tr.appendChild(cell(`<span class="kb-status ${statusClass(r.status)}">${statusLabel}</span><div class="kb-subline">${kbVersion(r.index_version)}</div>`));
       tr.appendChild(cell(`${r.page_count || 0} / ${r.chapter_count || 0} / ${r.chunk_count || 0}`));
       const activeTd = document.createElement('td');
       const cb = document.createElement('input');
@@ -474,7 +478,9 @@
         if (kbUploadNote) {
           const count = (data.uploaded || []).length;
           const errText = (data.errors || []).length ? ` Warnings: ${data.errors.join('; ')}` : '';
-          kbUploadNote.textContent = `Uploaded ${count} resource(s). Processing ${data.processing.background_processing ? 'in background' : 'synchronously'}.${errText}`;
+          const mode = data.processing?.background_processing;
+          const processing = mode === true ? ' Processing in background.' : mode === false ? ' Processing synchronously.' : '';
+          kbUploadNote.textContent = `Uploaded ${count} resource(s).${processing}${errText}`;
         }
         await refreshResources();
       } catch (err) {

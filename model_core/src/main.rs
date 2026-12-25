@@ -597,6 +597,7 @@ fn route_upload(raw_body: &[u8], kb: &Arc<Pipeline>, db: &Arc<Mysql>) -> (String
     if files.is_empty() { return err_json("400 Bad Request", "no files uploaded"); }
     let max_bytes = kb.settings.read().unwrap().max_file_size_mb.saturating_mul(1024 * 1024);
     let mut uploaded = Vec::new();
+    let background = kb.settings.read().unwrap().background_processing;
     for (fname, data) in files {
         if data.len() > max_bytes { return err_json("413 Payload Too Large", "file exceeds max_file_size_mb"); }
         let id = simple_uuid();
@@ -624,7 +625,6 @@ fn route_upload(raw_body: &[u8], kb: &Arc<Pipeline>, db: &Arc<Mysql>) -> (String
         };
         if let Err(e) = db.insert_book(&b) { return err_json("500 Internal Server Error", &e.to_string()); }
         let _ = db.insert_log(Some(&id), "uploaded", Some(&fname));
-        let background = kb.settings.read().unwrap().background_processing;
         if background {
             if let Err(e) = kb.enqueue(&id) {
                 let _ = db.insert_log(Some(&id), "failed", Some(&e));
@@ -636,7 +636,7 @@ fn route_upload(raw_body: &[u8], kb: &Arc<Pipeline>, db: &Arc<Mysql>) -> (String
         uploaded.push(format!("{{\"id\":{},\"filename\":{},\"status\":{},\"size\":{}}}",
             json_string(&id), json_string(&fname), json_string("uploaded"), data.len()));
     }
-    ("200 OK".into(), ct, format!("{{\"ok\":true,\"uploaded\":[{}]}}", uploaded.join(",")))
+    ("200 OK".into(), ct, format!("{{\"ok\":true,\"uploaded\":[{}],\"processing\":{{\"background_processing\":{}}}}}", uploaded.join(","), background))
 }
 
 fn sanitize_filename(name: &str) -> String {
