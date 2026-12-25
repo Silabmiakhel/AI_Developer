@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod execution_selector;
+#[cfg(test)]
 mod execution_cost;
 #[cfg(test)]
 mod graph_features;
