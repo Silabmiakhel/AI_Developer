@@ -18,6 +18,7 @@ mod output_validation;
 mod http;
 use madar_model_core::json;
 mod mysql;
+mod model_evolution;
 mod retrieval;
 mod pipeline;
 

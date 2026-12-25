@@ -55,6 +55,26 @@ pub fn db_config_from_env() -> Result<String, String> {
 }
 
 pub const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS model_registry (
+ version_tag VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ track ENUM('weekly_books','nightly_experience') NOT NULL,
+ base_model VARCHAR(191) NOT NULL,
+ parent_version_tag VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL,
+ weights_path VARCHAR(1000) NOT NULL, gguf_path VARCHAR(1000) NOT NULL,
+ dataset_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ sample_count BIGINT UNSIGNED NOT NULL, lang_mix_json JSON NOT NULL,
+ eval_score_ppm INT UNSIGNED NULL, reasoning_score_ppm INT UNSIGNED NULL,
+ status ENUM('training','evaluating','active','rolled_back','rejected') NOT NULL DEFAULT 'training',
+ created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6), activated_at TIMESTAMP(6) NULL,
+ active_slot TINYINT GENERATED ALWAYS AS (CASE WHEN status='active' THEN 1 ELSE NULL END) STORED,
+ UNIQUE KEY uq_model_registry_active(active_slot),
+ FOREIGN KEY (parent_version_tag) REFERENCES model_registry(version_tag)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS model_registry_gate (
+ id TINYINT PRIMARY KEY
+) ENGINE=InnoDB;
+INSERT IGNORE INTO model_registry_gate(id) VALUES (1);
+
 CREATE TABLE IF NOT EXISTS deputy_teacher_calibrations (
  teacher_model VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
  teacher_version VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
@@ -2119,4 +2139,39 @@ where F:FnOnce(std::sync::Arc<Mysql>){
     assert_eq!(before,after,"configured database settings must remain untouched");
     println!("[CLEANUP PASS] isolated schema removed; original knowledge_settings unchanged");
     if let Err(payload)=outcome{std::panic::resume_unwind(payload);}
+}
+
+impl Mysql{
+    pub(crate) fn register_model_version(&self,v:&crate::model_evolution::ModelVersion)->Result<(),String>{
+        if !v.validate(){return Err("invalid model registry metadata".into());}
+        self.conn()?.exec_drop("INSERT INTO model_registry (version_tag,track,base_model,parent_version_tag,weights_path,gguf_path,dataset_digest,sample_count,lang_mix_json,status) VALUES (?,?,?,?,?,?,?,?,?,'training')",
+            (&v.version_tag,v.track.label(),&v.base_model,&v.parent_version_tag,&v.weights_path,&v.gguf_path,&v.dataset_digest,v.sample_count,v.lang_mix.json())).map_err(|e|e.to_string())
+    }
+    pub(crate) fn record_model_evaluation(&self,tag:&str,s:crate::model_evolution::QualityScores)->Result<(),String>{
+        if !crate::model_evolution::valid_version_tag(tag)||!s.valid(){return Err("invalid evaluation".into());}
+        let mut conn=self.conn()?;
+        conn.exec_drop("UPDATE model_registry SET status='evaluating',eval_score_ppm=?,reasoning_score_ppm=? WHERE version_tag=? AND status='training'",(s.eval,s.reasoning,tag)).map_err(|e|e.to_string())?;
+        if conn.affected_rows()!=1{return Err("version not in training state".into());}Ok(())
+    }
+    pub(crate) fn promote_or_rollback_model_version(&self,tag:&str)->Result<crate::model_evolution::Promotion,String>{
+        use crate::model_evolution::{QualityScores,Promotion,promote_or_rollback,valid_version_tag};
+        if !valid_version_tag(tag){return Err("invalid version tag".into());}
+        let mut conn=self.conn()?;
+        let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
+        let gate:Option<u8>=tx.query_first("SELECT id FROM model_registry_gate WHERE id=1 FOR UPDATE").map_err(|e|e.to_string())?;
+        if gate!=Some(1){return Err("missing registry gate".into());}
+        let candidate:Option<(u32,u32,Option<String>)>=tx.exec_first("SELECT eval_score_ppm,reasoning_score_ppm,parent_version_tag FROM model_registry WHERE version_tag=? AND status='evaluating' AND eval_score_ppm IS NOT NULL AND reasoning_score_ppm IS NOT NULL FOR UPDATE",(tag,)).map_err(|e|e.to_string())?;
+        let (eval,reasoning,parent)=candidate.ok_or("candidate not evaluated")?;
+        let active:Option<(String,u32,u32)>=tx.query_first("SELECT version_tag,eval_score_ppm,reasoning_score_ppm FROM model_registry WHERE status='active' FOR UPDATE").map_err(|e|e.to_string())?;
+        if parent.as_deref()!=active.as_ref().map(|a|a.0.as_str()){return Err("candidate parent is not current active version".into());}
+        let decision=promote_or_rollback(QualityScores{eval,reasoning},active.as_ref().map(|a|QualityScores{eval:a.1,reasoning:a.2}))?;
+        match decision{
+            Promotion::RolledBack=>tx.exec_drop("UPDATE model_registry SET status='rolled_back' WHERE version_tag=?",(tag,)).map_err(|e|e.to_string())?,
+            Promotion::Active=>{
+                if let Some((old,_,_))=active{tx.exec_drop("UPDATE model_registry SET status='rolled_back' WHERE version_tag=?",(old,)).map_err(|e|e.to_string())?;}
+                tx.exec_drop("UPDATE model_registry SET status='active',activated_at=CURRENT_TIMESTAMP(6) WHERE version_tag=?",(tag,)).map_err(|e|e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e|e.to_string())?;Ok(decision)
+    }
 }
