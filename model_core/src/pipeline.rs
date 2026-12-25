@@ -64,7 +64,7 @@ impl KBSettings {
         let mut s = Self::default();
         let g = |key: &str| -> Option<String> { db.get_setting(key).ok().flatten() };
         if let Some(v) = g("embedding_model") { s.embedding_model = v; }
-        s.embedding_model_path = g("embedding_model_path");
+        s.embedding_model_path = g("embedding_model_path").filter(|v|!v.is_empty());
         if let Some(v) = g("embedding_model_id") { s.embedding_model_id = v; }
         if let Some(v) = g("embedding_version") { s.embedding_version = v; }
         if let Some(v) = g("chunk_size").and_then(|v| v.parse().ok()) { s.chunk_size = v; }
@@ -81,7 +81,7 @@ impl KBSettings {
         s
     }
 
-    pub fn save(&self, db: &Mysql) -> Result<(), String> {
+    fn save_with_pending(&self, db: &Mysql, pending:&str) -> Result<(), String> {
         let pairs = vec![
             ("embedding_model", self.embedding_model.clone()),
             ("embedding_model_path", self.embedding_model_path.clone().unwrap_or_default()),
@@ -99,8 +99,7 @@ impl KBSettings {
             ("max_file_size_mb", self.max_file_size_mb.to_string()),
             ("background_processing", self.background_processing.to_string()),
         ];
-        for (k, v) in pairs { db.set_setting(k, &v)?; }
-        Ok(())
+        db.save_embedding_settings(pairs,pending)
     }
 
     pub fn index_kind(&self) -> IndexKind {
@@ -165,6 +164,7 @@ impl ResidentGlobalIndex{
 }
 pub struct Pipeline {
     global_cache:Mutex<Option<ResidentGlobalIndex>>,
+    pub(crate) embedding_transition: RwLock<()>,
     pub db: Arc<Mysql>,
     pub root: PathBuf,
     pub settings: RwLock<KBSettings>,
@@ -181,12 +181,40 @@ impl Pipeline {
         let settings = KBSettings::load(&db);
         Ok(Arc::new(Self {
             global_cache:Mutex::new(None),
+            embedding_transition:RwLock::new(()),
             db, root,
             settings: RwLock::new(settings),
             worker_tx: Mutex::new(None),
         }))
     }
 
+    fn pending_books(&self)->Result<Vec<String>,String>{
+        let raw=self.db.get_setting("embedding_reindex_pending")?.unwrap_or_else(||"[]".into());
+        let parsed=crate::json::Json::parse(&raw).ok_or("invalid embedding transition marker")?;
+        let ids=parsed.as_array().ok_or("invalid embedding transition marker")?;
+        let pending:Vec<String>=ids.iter().map(|id|id.as_str().map(str::to_owned).ok_or("invalid pending book")).collect::<Result<_,_>>()?;
+        let existing=self.db.list_books()?;
+        Ok(pending.into_iter().filter(|id|existing.iter().any(|b|&b.id==id)).collect())
+    }
+    pub(crate) fn reindex_required(&self)->Result<bool,String>{Ok(!self.pending_books()?.is_empty())}
+    pub(crate) fn apply_settings(&self,s:KBSettings)->Result<bool,String>{
+        let old=self.settings.read().map_err(|_|"settings poisoned")?.clone();
+        let changed=old.embedding_model!=s.embedding_model||old.embedding_model_path!=s.embedding_model_path||old.embedding_model_id!=s.embedding_model_id||old.embedding_version!=s.embedding_version;
+        let mut pending=self.pending_books()?;
+        if changed{pending.extend(self.db.vector_book_ids()?);}
+        pending.sort();pending.dedup();
+        let marker=format!("[{}]",pending.iter().map(|id|json_string(id)).collect::<Vec<_>>().join(","));
+        let mut cache=self.global_cache.lock().map_err(|_|"global cache poisoned")?;
+        *cache=None;
+        s.save_with_pending(&self.db,&marker)?;
+        *self.settings.write().map_err(|_|"settings poisoned")?=s;
+        Ok(!pending.is_empty())
+    }
+    fn finish_embedding_reindex(&self,book_id:&str)->Result<(),String>{
+        let mut pending=self.pending_books()?;
+        pending.retain(|id|id!=book_id);
+        self.db.set_setting("embedding_reindex_pending",&format!("[{}]",pending.iter().map(|id|json_string(id)).collect::<Vec<_>>().join(",")))
+    }
     pub fn resources(&self) -> PathBuf { self.root.join("resources") }
     pub fn indexes_dir(&self) -> PathBuf { self.resources().join("indexes") }
     pub fn global_index(&self) -> PathBuf { self.indexes_dir().join("global.index") }
@@ -247,6 +275,7 @@ impl Pipeline {
     /// MySQL + FAISS persistence -> status indexed. Original is never modified.
     pub fn index_book(&self, book_id: &str, embedder: &dyn Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String>)
         -> Result<(), String> {
+        let _transition=self.embedding_transition.write().map_err(|_|"embedding transition poisoned")?;
         let book = self.db.get_book(book_id)?
             .ok_or_else(|| format!("book {} not found", book_id))?;
         let filename = book.original_filename.clone().unwrap_or_else(|| "book".into());
@@ -353,6 +382,7 @@ impl Pipeline {
             chunks.len(), vectors.len(), s.index_kind)))?;
         // Global index will be rebuilt lazily on next search (or explicitly).
         let _ = std::fs::remove_file(self.global_index());
+        self.finish_embedding_reindex(book_id)?;
         Ok(())
     }
 
@@ -366,6 +396,8 @@ impl Pipeline {
 
     /// Rebuild the global FAISS index directly from canonical MySQL vectors.
     pub fn rebuild_global_index(&self)->Result<(usize,usize),String>{
+        let _transition=self.embedding_transition.read().map_err(|_|"embedding transition poisoned")?;
+        if self.reindex_required()?{return Err("Embedding model changed: re-index all affected books first".into());}
         let _fence=crate::mysql::retrieval_read_fence()?;
         let mut cache=self.global_cache.lock().map_err(|_|"global cache poisoned")?;
         *cache=None;
@@ -412,6 +444,8 @@ impl Pipeline {
     /// computes an independent lexical score, fuses and reranks.
     pub fn search(&self, query: &str, embedder: &dyn Fn(&[String], &str) -> Result<Vec<Vec<f32>>, String>)
         -> Result<Vec<SearchHit>, String> {
+        let _transition=self.embedding_transition.read().map_err(|_|"embedding transition poisoned")?;
+        if self.reindex_required()?{return Ok(Vec::new());}
         let s = self.settings.read().unwrap().clone();
         let qvec = self.embed(&[query.to_string()], embedder)?.into_iter().next()
             .ok_or_else(|| "query embedding failed".to_string())?;

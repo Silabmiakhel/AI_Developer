@@ -220,7 +220,7 @@
   const settingsNote = document.getElementById('settingsNote');
   const settingsMap = [
     'model_path', 'llama_server_exe', 'llama_host', 'llama_port',
-    'ctx_size', 'threads', 'temperature', 'max_tokens', 'system_prompt'
+    'max_context_tokens', 'chat_timeout_secs', 'health_timeout_secs', 'n_gpu_layers', 'threads', 'temperature', 'max_tokens', 'system_prompt'
   ];
 
   async function loadSettings() {
@@ -296,7 +296,7 @@
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || 'Failed to load KB settings');
       applyKbSettings(data.settings || {});
-      if (kbSettingsNote) kbSettingsNote.textContent = 'Settings loaded from database; the pipeline uses these values.';
+      if (kbSettingsNote) kbSettingsNote.textContent = data.settings?.reindex_required ? 'Re-index all affected books before searching.' : 'Settings loaded from database; the pipeline uses these values.';
     } catch (err) {
       if (kbSettingsNote) kbSettingsNote.textContent = 'Load error: ' + (err.message || err);
     }
@@ -323,7 +323,7 @@
         const data = await postJSON('/api/kb-settings/', collectKbSettings());
         applyKbSettings(data.settings || {});
         if (kbSettingsNote) {
-          kbSettingsNote.textContent = 'Saved to database.' + (data.rebuilt ? ` Index rebuilt to v${data.rebuilt.index_version} (${data.rebuilt.chunk_count} chunks).` : '');
+          kbSettingsNote.textContent = data.reindex_required ? data.message : 'Saved to database.' + (data.rebuilt ? ` Index rebuilt to v${data.rebuilt.index_version} (${data.rebuilt.chunk_count} chunks).` : '');
         }
       } catch (err) {
         if (kbSettingsNote) kbSettingsNote.textContent = 'Save error: ' + (err.message || err);

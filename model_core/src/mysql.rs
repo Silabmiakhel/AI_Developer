@@ -2062,3 +2062,17 @@ fn opt14_4_live_batch_hybrid_search(){
     assert!(db.get_chunks_by_ids(&ids).unwrap().is_empty());assert!(db.chunk_books_by_ids(&ids).unwrap().is_empty());
     println!("[PASS] OPT14.4 batch hybrid lookup; [CLEANUP PASS]");
 }
+
+impl Mysql{
+    pub(crate) fn vector_book_ids(&self)->Result<Vec<String>,String>{
+        self.conn()?.query("SELECT DISTINCT c.book_id FROM knowledge_vectors v JOIN knowledge_chunks c ON c.id=v.chunk_id").map_err(|e|e.to_string())
+    }
+    pub(crate) fn save_embedding_settings(&self,pairs:Vec<(&str,String)>,pending:&str)->Result<(),String>{
+        let mut conn=self.conn()?;
+        let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
+        for (k,v) in pairs.into_iter().chain(std::iter::once(("embedding_reindex_pending",pending.to_owned()))){
+            tx.exec_drop("INSERT INTO knowledge_settings (`key`,`value`) VALUES (?,?) ON DUPLICATE KEY UPDATE `value`=VALUES(`value`), updated_at=CURRENT_TIMESTAMP",(k,v)).map_err(|e|e.to_string())?;
+        }
+        tx.commit().map_err(|e|e.to_string())
+    }
+}

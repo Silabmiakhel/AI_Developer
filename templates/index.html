@@ -309,9 +309,12 @@
                 <input class="field-input" id="set_llama_port" name="llama_port" type="number" min="1" max="65535">
               </label>
               <label class="field">
-                <span class="field-label">Context size</span>
-                <input class="field-input" id="set_ctx_size" name="ctx_size" type="number" min="256" step="256">
+                <span class="field-label">Context tokens</span>
+                <input class="field-input" id="set_max_context_tokens" name="max_context_tokens" type="number" min="1024" max="32768" step="1" required>
               </label>
+              <label class="field"><span class="field-label">Chat timeout (seconds)</span><input class="field-input" id="set_chat_timeout_secs" name="chat_timeout_secs" type="number" min="1" max="3600" step="1" required></label>
+              <label class="field"><span class="field-label">Health timeout (seconds)</span><input class="field-input" id="set_health_timeout_secs" name="health_timeout_secs" type="number" min="1" max="60" step="1" required></label>
+              <label class="field"><span class="field-label">GPU layers (-1 = all, 0 = CPU)</span><input class="field-input" id="set_n_gpu_layers" name="n_gpu_layers" type="number" min="-1" max="2147483647" step="1" required></label>
               <label class="field">
                 <span class="field-label">Threads (0 = auto)</span>
                 <input class="field-input" id="set_threads" name="threads" type="number" min="0">

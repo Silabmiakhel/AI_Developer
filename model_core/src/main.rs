@@ -318,11 +318,15 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
         // ---------- KB settings (Model Panel -> Knowledge Base Settings) ----------
         ("GET", "/deputy/settings") => ("200 OK".into(), ct, deputy::settings_json()),
         ("GET", "/kb/settings") => {
+            let _transition=match kb.embedding_transition.read(){Ok(g)=>g,Err(_)=>return err_json("500 Internal Server Error","embedding transition poisoned")};
             let s = kb.settings.read().unwrap();
-            ("200 OK".into(), ct, s.to_json())
+            let pending=match kb.reindex_required(){Ok(v)=>v,Err(e)=>return err_json("500 Internal Server Error",&e)};
+            let mut json=s.to_json();json.pop();json.push_str(&format!(",\"reindex_required\":{}}}",pending));
+            ("200 OK".into(), ct, json)
         }
         ("POST", "/kb/settings") => {
             let root = Json::parse(&body_str).unwrap_or(Json::Null);
+            let _transition=match kb.embedding_transition.write(){Ok(g)=>g,Err(_)=>return err_json("500 Internal Server Error","embedding transition poisoned")};
             let mut s = kb.settings.read().unwrap().clone();
             if let Some(v) = root.get_str("embedding_model") { s.embedding_model = v.into(); }
             if let Some(v) = root.get_str("embedding_model_path") { s.embedding_model_path = if v.is_empty() { None } else { Some(v.into()) }; }
@@ -339,17 +343,9 @@ fn route(method: &str, path: &str, body: &[u8], state: &Arc<Mutex<AppState>>) ->
             if let Some(v) = root.get_u64("max_workers") { s.max_workers = v as usize; }
             if let Some(v) = root.get_u64("max_file_size_mb") { s.max_file_size_mb = v as usize; }
             if let Some(v) = root.get_bool("background_processing") { s.background_processing = v; }
-            if let Err(e) = s.save(&db) { return err_json("500 Internal Server Error", &e.to_string()); }
-            let key_changed = {
-                let mut guard = kb.settings.write().unwrap();
-                let old = guard.clone();
-                *guard = s.clone();
-                old.chunk_size != s.chunk_size || old.chunk_overlap != s.chunk_overlap
-                    || old.embedding_model != s.embedding_model || old.embedding_model_path != s.embedding_model_path
-                    || old.index_kind != s.index_kind
-            };
-            if key_changed { let _ = kb.rebuild_global_index(); }
-            ("200 OK".into(), ct, format!("{{\"ok\":true,\"settings\":{}}}", s.to_json()))
+            let pending=match kb.apply_settings(s.clone()){Ok(v)=>v,Err(e)=>return err_json("500 Internal Server Error",&e)};
+            let message=if pending{"Embedding model changed. Re-index all affected books before searching or rebuilding the global index."}else{"Settings saved. Global index will rebuild lazily."};
+            ("200 OK".into(),ct,format!("{{\"ok\":true,\"settings\":{},\"reindex_required\":{},\"message\":{}}}",s.to_json(),pending,json_string(message)))
         }
 
         // ---------- Model/vector boundaries ----------

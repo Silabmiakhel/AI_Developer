@@ -157,6 +157,9 @@ def api_model_status(request):
         return JsonResponse({'ok': False, 'error': str(e), 'core_url': CORE_URL}, status=503)
 
 
+MODEL_RUNTIME_BOUNDS = {'chat_timeout_secs': (1, 3600), 'health_timeout_secs': (1, 60), 'max_context_tokens': (1024, 32768), 'n_gpu_layers': (-1, 2147483647)}
+
+
 def api_model_settings(request):
     if request.method == 'GET':
         try:
@@ -173,6 +176,11 @@ def api_model_settings(request):
         except Exception:
             return JsonResponse({'ok': False, 'error': 'Invalid JSON body'}, status=400)
         try:
+            if not isinstance(payload, dict):
+                return JsonResponse({'ok': False, 'error': 'Expected JSON object'}, status=400)
+            for key, (low, high) in MODEL_RUNTIME_BOUNDS.items():
+                if key in payload and (type(payload[key]) is not int or not low <= payload[key] <= high):
+                    return JsonResponse({'ok': False, 'error': f'{key} must be an integer in {low}..{high}'}, status=400)
             body = json.dumps(payload).encode('utf-8')
             req = urllib.request.Request(
                 CORE_URL + '/settings',
