@@ -1,4 +1,4 @@
-//! OPT-07.F.6-R1: isolated Affected prototype; policy is frozen heuristic, not learned.
+//! OPT-07.F.6-R1: isolated Affected prototype; policy is configurable, frozen during evaluation, not learned.
 use super::{csr_storage::CsrStorage,interning::NodeId,resource_ledger::{ResourceLedger,Reservation},workspace_accounting::dense_bfs_memory};
 use std::{sync::Arc,mem::size_of};
 const K:usize=32;
@@ -59,17 +59,49 @@ impl Table{
         let i=self.position(id);self.slots[i]=Some(id);self.len+=1;Ok(true)
     }
 }
+#[derive(Clone,Copy,Debug)]
+pub(super) struct SelectionPolicy{
+    pub max_dense_bytes:usize,
+    pub max_dense_nodes:usize,
+    pub min_discovered:usize,
+    pub min_scanned:usize,
+}
+impl Default for SelectionPolicy{
+    fn default()->Self{Self{max_dense_bytes:usize::MAX,max_dense_nodes:usize::MAX,min_discovered:0,min_scanned:0}}
+}
+impl SelectionPolicy{
+    fn permits(&self,g:&CsrStorage,p:&Probe,bytes:usize)->bool{
+        g.node_count()<=self.max_dense_nodes && bytes<=self.max_dense_bytes &&
+        p.len>=self.min_discovered && p.scanned>=self.min_scanned
+    }
+}
 pub(super) fn run(g:&CsrStorage,root:NodeId,limit:usize,l:&Arc<ResourceLedger>,forced:Option<Route>)->Result<ResultNodes,&'static str>{
+    run_policy(g,root,limit,l,forced,&SelectionPolicy::default())
+}
+pub(super) fn run_policy(g:&CsrStorage,root:NodeId,limit:usize,l:&Arc<ResourceLedger>,forced:Option<Route>,policy:&SelectionPolicy)->Result<ResultNodes,&'static str>{
     let p=probe(g,root,limit)?;
     let cap=limit.min(g.node_count());
     let discovered=p.len;let scanned=p.scanned;
     if p.cursor==p.len{return Ok(ResultNodes{nodes:Nodes::Inline(p),route:Route::Inline,discovered,scanned});}
-    // Local edge/discovery ratio and graph scale are heuristic signals only.
-    // No fitting on BENCH-050; forced alternatives measure counterfactuals.
-    let route=forced.unwrap_or(if g.node_count()<=65536 && (p.len==K || p.scanned>=2*p.len){Route::Dense}else{Route::Sparse});
     let queue_bytes=cap.checked_mul(size_of::<NodeId>()).ok_or("overflow")?;
-    let bytes=if route==Route::Dense{dense_bfs_memory(g.node_count(),cap)?.admission_bytes}else{queue_bytes};
-    let lease=l.reserve(bytes).ok_or("workspace budget")?;
+    let dense= dense_bfs_memory(g.node_count(),cap);
+    let admitted=match forced{
+        Some(Route::Inline)=>return Err("invalid resume route"),
+        Some(Route::Sparse)=>None,
+        Some(Route::Dense)=>{
+            let bytes=dense?.admission_bytes;
+            Some((bytes,l.reserve(bytes).ok_or("workspace budget")?))
+        },
+        None=>dense.ok().and_then(|m|{
+            if policy.permits(g,&p,m.admission_bytes){
+                l.reserve(m.admission_bytes).map(|lease|(m.admission_bytes,lease))
+            }else{None}
+        }),
+    };
+    let (route,bytes,lease)=match admitted{
+        Some((bytes,lease))=>(Route::Dense,bytes,lease),
+        None=>(Route::Sparse,queue_bytes,l.reserve(queue_bytes).ok_or("workspace budget")?),
+    };
     let q=match route{
         Route::Dense=>g.resume_dense(&p.nodes[..p.len],p.cursor,p.edge,cap,bytes)?,
         Route::Sparse=>resume_sparse(g,&p,cap,l)?,
@@ -173,4 +205,28 @@ pub(super) fn accounted_sparse(g:&CsrStorage,root:NodeId,limit:usize,l:&Arc<Reso
     let lease=l.reserve(bytes).ok_or("workspace budget")?;
     let q=resume_sparse(g,&p,cap,l)?;
     Ok(ResultNodes{nodes:Nodes::Heap(Output{nodes:q,_lease:lease}),route:Route::Sparse,discovered:1,scanned:0})
+}
+
+#[test]
+fn policy_resource_fallback(){
+    let n=200003usize;let cap=33;
+    let id=|i|NodeId::from_index(i).unwrap();
+    let g=CsrStorage::from_rows(n,32,n*32,(0..n).map(|i|(i+1..if i<32{i+2}else{i+1}).map(id))).unwrap();
+    let expected=g.affected_sparse(id(0),cap).unwrap();
+    let bytes=dense_bfs_memory(n,cap).unwrap().admission_bytes;
+    let policy=SelectionPolicy::default();
+    for (budget,ceiling,route) in [(bytes,usize::MAX,Route::Dense),(bytes-1,usize::MAX,Route::Sparse),(bytes,bytes-1,Route::Sparse)]{
+        let l=ResourceLedger::new(budget);
+        let p=SelectionPolicy{max_dense_bytes:ceiling,..policy};
+        let r=run_policy(&g,id(0),cap,&l,None,&p).unwrap();
+        assert_eq!(r.route,route);assert_eq!(r.as_slice(),expected.as_slice());
+        drop(r);assert_eq!(l.reserved(),0);
+    }
+    let l=ResourceLedger::new(bytes);
+    let held=l.reserve(1).unwrap();
+    let r=run_policy(&g,id(0),cap,&l,None,&policy).unwrap();
+    assert_eq!(r.route,Route::Sparse);drop(r);assert_eq!(l.reserved(),1);drop(held);
+    assert_eq!(l.reserved(),0);
+    let l=ResourceLedger::new(0);
+    assert!(run_policy(&g,id(0),cap,&l,None,&policy).is_err());assert_eq!(l.reserved(),0);
 }
