@@ -136,13 +136,13 @@ impl GlobalFaissMysqlHybridRetriever<'_>{
             let mut raw=self.index.search(vector,200)?;
             raw.sort_by(|a,b|a.1.total_cmp(&b.1).then_with(||a.0.cmp(&b.0)));
             let mut seen=BTreeSet::new();
+            raw.retain(|(id,_)|seen.insert(id.clone()));
+            let ids:Vec<_>=raw.iter().map(|(id,_)|id.clone()).collect();
+            let owners=self.db.chunk_books_by_ids(&ids)?;
             for (id,distance) in raw{
-                if !seen.insert(id.clone()){continue;}
-                if let Some(chunk)=self.db.get_chunk_by_id(&id)?{
-                    if q.allowed_book_ids.contains(&chunk.book_id){
-                        hits.push((id,distance));
-                        if hits.len()==MAX_TOP_K{break;}
-                    }
+                if owners.get(&id).is_some_and(|book|q.allowed_book_ids.contains(book)){
+                    hits.push((id,distance));
+                    if hits.len()==MAX_TOP_K{break;}
                 }
             }
         }

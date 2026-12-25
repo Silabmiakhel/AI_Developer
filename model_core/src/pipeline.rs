@@ -477,18 +477,20 @@ impl Pipeline {
 
     fn search_hybrid(&self,text:&str,vector:Vec<f32>,s:&KBSettings)->Result<Vec<SearchHit>,String>{
         use crate::retrieval::{RetrievalQuery,GlobalFaissMysqlHybridRetriever};
-        let books=self.db.list_books()?;
-        let allowed=books.iter().filter(|b|b.is_active&&b.status=="indexed").map(|b|b.id.clone()).collect();
+        let books:HashMap<String,Book>=self.db.list_books()?.into_iter().filter(|b|b.is_active&&b.status=="indexed").map(|b|(b.id.clone(),b)).collect();
+        let allowed=books.keys().cloned().collect();
         let q=RetrievalQuery{text:text.to_owned(),vector:Some(vector),allowed_book_ids:allowed,top_k:50,vector_ranked_chunk_ids:vec![]};
         q.validate()?;
         let store=self.ensure_global_index()?;
         let engine=GlobalFaissMysqlHybridRetriever{db:&self.db,index:&store};
         let (candidates,distances)=engine.retrieve_with_distances(&q)?;
+        let ids:Vec<_>=candidates.iter().map(|c|c.chunk_id.clone()).collect();
+        let mut metadata=self.db.get_chunks_by_ids(&ids)?;
         let mut hits=Vec::new();
         let tokens:std::collections::HashSet<_>=crate::embedding::tokenize(text).into_iter().collect();
         for c in candidates{
-            let Some(meta)=self.db.get_chunk_by_id(&c.chunk_id)? else{continue;};
-            let Some(book)=self.db.get_book(&c.book_id)? else{continue;};
+            let Some(meta)=metadata.remove(&c.chunk_id) else{continue;};
+            let Some(book)=books.get(&c.book_id) else{continue;};
             if !book.is_active||book.status!="indexed"||meta.book_id!=book.id{continue;}
             let distance=distances.get(&c.chunk_id).copied().unwrap_or(2.0);
             let vector_score=(1.0-distance as f64/2.0).clamp(0.0,1.0);
@@ -496,7 +498,7 @@ impl Pipeline {
             let lexical_score=if tokens.is_empty(){0.0}else{tokens.intersection(&terms).count() as f64/tokens.len() as f64};
             // RRF is a rank score, not evidence of relevance. Keep an independent gate.
             if vector_score<s.min_score&&lexical_score<s.min_score{continue;}
-            hits.push(SearchHit{chunk_id:c.chunk_id,book_id:book.id,title:book.title,author:book.author,
+            hits.push(SearchHit{chunk_id:c.chunk_id,book_id:book.id.clone(),title:book.title.clone(),author:book.author.clone(),
                 score:hybrid_ppm_score(c.score_ppm),vector_score,lexical_score,distance,text:meta.text,
                 chapter:meta.chapter,heading:meta.heading,page_number:meta.page_number});
         }

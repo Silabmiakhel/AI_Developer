@@ -1989,3 +1989,76 @@ fn opt14_3_live_resident_global_hybrid_search(){
     drop(pipe);drop(guard);assert!(!root.exists());
     println!("[PASS] OPT14.3 resident global cache; [CLEANUP PASS]");
 }
+
+const CHUNK_BATCH_MAX:usize=200;
+fn validated_chunk_batch(ids:&[String])->Result<Vec<String>,String>{
+    if ids.len()>CHUNK_BATCH_MAX{return Err("chunk batch exceeds 200".into());}
+    let mut unique=std::collections::BTreeSet::new();
+    for id in ids{
+        if id.is_empty()||id.len()>36||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){
+            return Err("invalid chunk identifier".into());
+        }
+        unique.insert(id.clone());
+    }
+    Ok(unique.into_iter().collect())
+}
+impl Mysql{
+    pub(crate) fn chunk_books_by_ids(&self,ids:&[String])->Result<std::collections::HashMap<String,String>,String>{
+        let ids=validated_chunk_batch(ids)?;
+        if ids.is_empty(){return Ok(std::collections::HashMap::new());}
+        let sql=format!("SELECT id, book_id FROM knowledge_chunks WHERE id IN ({})",vec!["?";ids.len()].join(","));
+        let params=mysql::Params::Positional(ids.iter().map(|s|mysql::Value::from(s.as_str())).collect());
+        let rows:Vec<(String,String)>=self.conn()?.exec(sql,params).map_err(|e|format!("chunk_books_by_ids: {}",e))?;
+        Ok(rows.into_iter().filter(|(id,_)|ids.binary_search(id).is_ok()).collect())
+    }
+    pub(crate) fn get_chunks_by_ids(&self,ids:&[String])->Result<std::collections::HashMap<String,crate::pipeline::ChunkMeta>,String>{
+        let ids=validated_chunk_batch(ids)?;
+        if ids.is_empty(){return Ok(std::collections::HashMap::new());}
+        let sql=format!("SELECT id, book_id, text, chapter, heading, page_number FROM knowledge_chunks WHERE id IN ({})",vec!["?";ids.len()].join(","));
+        let params=mysql::Params::Positional(ids.iter().map(|s|mysql::Value::from(s.as_str())).collect());
+        let rows:Vec<(String,String,String,Option<String>,Option<String>,Option<i32>)>=self.conn()?.exec(sql,params).map_err(|e|format!("get_chunks_by_ids: {}",e))?;
+        Ok(rows.into_iter().filter(|(id,_,_,_,_,_)|ids.binary_search(id).is_ok()).map(|(id,book_id,text,chapter,heading,page_number)|(id.clone(),crate::pipeline::ChunkMeta{id,book_id,text,chapter,heading,page_number:page_number.unwrap_or(0)})).collect())
+    }
+}
+#[test]
+fn opt14_4_batch_lookup_bounds_and_dedup(){
+    assert!(validated_chunk_batch(&[]).unwrap().is_empty());
+    assert_eq!(validated_chunk_batch(&["b".into(),"a".into(),"b".into()]).unwrap(),vec!["a","b"]);
+    assert_eq!(validated_chunk_batch(&(0..200).map(|i|format!("id-{}",i)).collect::<Vec<_>>()).unwrap().len(),200);
+    assert!(validated_chunk_batch(&vec!["a".into();201]).is_err());
+    for id in ["","a b","a'","é","a\n","a/b"]{assert!(validated_chunk_batch(&[id.into()]).is_err());}
+    assert!(validated_chunk_batch(&["a".repeat(37)]).is_err());
+}
+#[test]
+#[ignore = "Requires live MySQL and temporary database writes; run alone"]
+fn opt14_4_live_batch_hybrid_search(){
+    use crate::retrieval::{RetrievalQuery,SemanticCandidateRetriever,GlobalFaissMysqlHybridRetriever};
+    let db=Mysql::new().unwrap();db.init_schema().unwrap();
+    let book=simple_uuid();let excluded=simple_uuid();
+    struct Guard<'a>{db:&'a Mysql,ids:Vec<String>}
+    impl Drop for Guard<'_>{fn drop(&mut self){for id in &self.ids{let _=self.db.delete_book(id);}}}
+    let guard=Guard{db:&db,ids:vec![book.clone(),excluded.clone()]};
+    let term=format!("madarbatch{}",book.replace("-",""));
+    let a=simple_uuid();let b=simple_uuid();let c=simple_uuid();let missing=simple_uuid();
+    let mut conn=db.conn().unwrap();
+    for id in &guard.ids{conn.exec_drop("INSERT INTO knowledge_books (id,title,status,is_active) VALUES (?,?,'indexed',1)",(id,"OPT14.4 fixture")).unwrap();}
+    for (i,(id,owner,body)) in [(&a,&book,term.as_str()),(&b,&book,"unrelated astronomy"),(&c,&excluded,term.as_str())].into_iter().enumerate(){
+        conn.exec_drop("INSERT INTO knowledge_chunks (id,book_id,chunk_index,text,page_number) VALUES (?,?,?,?,?)",(id,owner,i as i32,body,7)).unwrap();
+    }
+    drop(conn);
+    let ids=vec![a.clone(),b.clone(),c.clone(),a.clone(),missing];
+    let owners=db.chunk_books_by_ids(&ids).unwrap();assert_eq!(owners.len(),3);assert_eq!(owners[&c],excluded);
+    let chunks=db.get_chunks_by_ids(&ids).unwrap();assert_eq!(chunks.len(),3);assert_eq!(chunks[&a].text,term);assert_eq!(chunks[&a].page_number,7);
+    assert!(db.chunk_books_by_ids(&[]).unwrap().is_empty());assert!(db.get_chunks_by_ids(&[]).unwrap().is_empty());
+    let mut index=crate::faiss::FaissStore::new(2).unwrap();
+    index.add(&[1.0,0.0,0.0,1.0,1.0,0.0],&[a.clone(),b.clone(),c.clone()]).unwrap();
+    let q=RetrievalQuery{text:term,vector:Some(vec![1.0,0.0]),allowed_book_ids:[book.clone()].into_iter().collect(),top_k:50,vector_ranked_chunk_ids:vec![]};
+    let engine=GlobalFaissMysqlHybridRetriever{db:&db,index:&index};
+    let results=engine.retrieve_candidates(&q).unwrap();
+    assert_eq!(results.len(),2);assert_eq!(results[0].chunk_id,a);assert_eq!(results[0].score_ppm,1_000_000);assert_eq!(results[1].chunk_id,b);
+    let hydrated=db.get_chunks_by_ids(&results.iter().map(|r|r.chunk_id.clone()).collect::<Vec<_>>()).unwrap();
+    assert_eq!(hydrated.len(),2);assert!(hydrated.values().all(|m|m.book_id==book));
+    for id in &guard.ids{db.delete_book(id).unwrap();assert!(db.get_book(id).unwrap().is_none());}
+    assert!(db.get_chunks_by_ids(&ids).unwrap().is_empty());assert!(db.chunk_books_by_ids(&ids).unwrap().is_empty());
+    println!("[PASS] OPT14.4 batch hybrid lookup; [CLEANUP PASS]");
+}
