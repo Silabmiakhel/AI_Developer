@@ -13,11 +13,7 @@ pub(super) enum Selection { Preferred(Engine), Uncertain, NoEligible }
 // FN-UEGDI-066: select only strict interval dominance; ties abstain.
 // Missing calibration on any eligible compatible candidate prevents ranking.
 pub(super) fn select(f:&GraphFeatures,candidates:&[Candidate;3])->Result<Selection,&'static str>{
-    if f.nodes==0 || f.visit_cap==0 || f.visit_cap>f.nodes ||
-        f.root_degree>=f.nodes || f.root_degree>f.edges {
-        return Err("invalid features");
-    }
-    if f.root_degree>=f.visit_cap{return Err("visit limit");}
+    f.validate()?;
     for (i,c) in candidates.iter().enumerate(){
         if candidates[..i].iter().any(|other|other.engine==c.engine){
             return Err("duplicate engine");
