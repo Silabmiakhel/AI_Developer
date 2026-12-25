@@ -374,6 +374,7 @@ impl Pipeline {
             .map_err(|e| format!("write processed: {}", e))?;
 
         self.db.set_content_hash(book_id, &content_hash, &s.embedding_model, &s.embedding_version)?;
+        self.db.set_book_page_count(book_id, doc.total_pages)?;
         self.db.update_book_status(
             book_id, "indexed", chunks.len() as i32, vectors.len() as i32,
             Some(&book_index.to_string_lossy()), None, true,
@@ -478,6 +479,7 @@ impl Pipeline {
         let mut hits = Vec::new();
         for (chunk_id, distance) in faiss_hits {
             let Some(meta) = chunk_map.get(&chunk_id) else { continue; };
+            if !crate::chunking::meaningful_text(&meta.text) { continue; }
             let Some(book) = book_map.get(&meta.book_id) else { continue; };
             // Squared L2 on unit vectors -> cosine = 1 - d^2 / 2.
             let cos = (1.0 - distance as f64 / 2.0).clamp(-1.0, 1.0);
@@ -524,6 +526,7 @@ impl Pipeline {
         let tokens:std::collections::HashSet<_>=crate::embedding::tokenize(text).into_iter().collect();
         for c in candidates{
             let Some(meta)=metadata.remove(&c.chunk_id) else{continue;};
+            if !crate::chunking::meaningful_text(&meta.text) { continue; }
             let Some(book)=books.get(&c.book_id) else{continue;};
             if !book.is_active||book.status!="indexed"||meta.book_id!=book.id{continue;}
             let distance=distances.get(&c.chunk_id).copied().unwrap_or(2.0);

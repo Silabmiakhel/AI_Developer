@@ -58,11 +58,11 @@ fn extract_pdf(path: &Path) -> Result<Vec<ExtractedPage>, String> {
     let mut pages = Vec::with_capacity(page_ids.len());
     for (num, _id) in page_ids {
         // Document::extract_text takes 1-based page numbers.
-        let text = doc.extract_text(&[num]).unwrap_or_default();
+        let text = doc.extract_text(&[num]).map_err(|e| format!("PDF page {} extraction failed: {}", num, e))?;
         pages.push(ExtractedPage { number: num, text: normalize_text(&text) });
     }
-    if pages.is_empty() {
-        return Err("PDF has no readable pages".to_string());
+    if pages.is_empty() || !pages.iter().any(|p| crate::chunking::meaningful_text(&p.text)) {
+        return Err("PDF has no readable text; text extraction or OCR required".to_string());
     }
     Ok(pages)
 }
@@ -198,7 +198,7 @@ fn detect_headings(pages: &[ExtractedPage]) -> Vec<Heading> {
     for page in pages {
         for line in page.text.lines() {
             let t = line.trim();
-            if t.is_empty() || t.len() > 220 { continue; }
+            if !crate::chunking::meaningful_text(t) || t.len() > 220 { continue; }
             let lower = t.to_lowercase();
             let level = if t.starts_with("# ") || t.starts_with("## ") {
                 if t.starts_with("## ") { 2 } else { 1 }

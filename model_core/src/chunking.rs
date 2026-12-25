@@ -32,7 +32,7 @@ struct Unit {
 /// Recognize a heading line, returning (level, clean_title).
 fn heading_line(line: &str) -> Option<(u32, String)> {
     let t = line.trim();
-    if t.is_empty() || t.len() > 220 {
+    if !meaningful_text(t) || t.len() > 220 {
         return None;
     }
     let lower = t.to_lowercase();
@@ -125,6 +125,12 @@ fn page_units(page_text: &str, chunk_size: usize, page: u32, headings: &[Heading
     units
 }
 
+/// Reject isolated glyphs and punctuation; preserve short meaningful code/text.
+pub(crate) fn meaningful_text(text: &str) -> bool {
+    text.chars().filter(|c| c.is_alphanumeric()).take(8).count() >= 8
+        && text.split_whitespace().filter(|w| w.chars().filter(|c| c.is_alphanumeric()).take(2).count() >= 2).take(2).count() >= 2
+}
+
 fn push_chunk(
     chunks: &mut Vec<Chunk>,
     index: &mut i32,
@@ -134,7 +140,7 @@ fn push_chunk(
     heading: Option<String>,
 ) {
     let text = text.trim().to_string();
-    if text.is_empty() {
+    if !meaningful_text(&text) {
         return;
     }
     chunks.push(Chunk {
@@ -240,4 +246,10 @@ mod tests {
         assert!(chunks.iter().any(|c| c.chapter.as_deref().unwrap_or("").contains("Chapter 2")));
         let _ = std::fs::remove_file(tmp);
     }
+}
+
+#[test]
+fn fix04_meaningful_text_contract() {
+    for text in [".", "و", "; = ", "د د د د د د د د"] { assert!(!meaningful_text(text)); }
+    for text in ["int variable = 42;", "متحول یک محل حافظه است", "A variable stores a value"] { assert!(meaningful_text(text)); }
 }

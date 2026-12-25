@@ -738,6 +738,10 @@ impl Mysql {
         }))
     }
 
+    pub(crate) fn set_book_page_count(&self, book_id: &str, pages: u32) -> Result<(), String> {
+        self.conn()?.exec_drop("UPDATE knowledge_books SET total_pages=? WHERE id=?", (pages, book_id)).map_err(|e| e.to_string())
+    }
+
     pub fn clear_book_chunks(&self, book_id: &str) -> Result<(), String> {
         let _retrieval_write=retrieval_write_fence()?;
         let mut conn = self.conn()?;
