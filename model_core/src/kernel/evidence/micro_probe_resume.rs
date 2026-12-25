@@ -230,3 +230,78 @@ fn policy_resource_fallback(){
     let l=ResourceLedger::new(0);
     assert!(run_policy(&g,id(0),cap,&l,None,&policy).is_err());assert_eq!(l.reserved(),0);
 }
+
+ // BENCH-UEGDI-054: fixed paired holdout; no policy fitting on these fixtures.
+#[test]
+#[ignore]
+fn benchmark_f64_r1_policy_holdout(){
+    use std::{time::Instant,hint::black_box};
+    let id=|i|NodeId::from_index(i).unwrap();
+    let new=SelectionPolicy::default();
+    // On every incomplete probe either len==K or scanned==EDGE_CAP,
+    // so the former local predicate was always true. Reproduce its size gate.
+    let old=SelectionPolicy{max_dense_nodes:65536,..new};
+    let mut sums=[0u128;2];let mut count=0usize;
+    println!("family,n,reached,old_route,new_route,old_p50,new_p50,dense_p50,sparse_p50,old_regret,new_regret");
+    for n in [2053usize,24593,73727,147457,262147]{
+        for family in 0..4{
+            for reach in [1usize,19,33,129,1027,0]{
+                let r=if reach==0{n}else{reach.min(n)};
+                let mut a=vec![Vec::new();n];
+                // Rotate IDs to avoid a contiguous low-ID closure.
+                let map=|i:usize|(i+n/3)%n;
+                for b in 1..r{
+                    let parents=match family{
+                        // Mixed-offset ancestry.
+                        0=>vec![(b-1)/2,b.saturating_sub(3),b.saturating_sub(5)],
+                        // Root hub with periodic secondary hubs.
+                        1=>vec![0,((b-1)/23)*23,b.saturating_sub(23)],
+                        // Binary-index lattice (clear set bits).
+                        2=>{let mut v=Vec::new();let mut bits=b;while bits!=0{let bit=bits & bits.wrapping_neg();v.push(b^bit);bits^=bit;}v},
+                        // Variable-width funnel with long-range cross links.
+                        _=>vec![b-1,b/5,b.saturating_sub(47+(b%13))],
+                    };
+                    for p in parents{if p<b{a[map(p)].push(id(map(b)));}}
+                }
+                for row in &mut a{row.sort_unstable_by_key(|v|v.index());row.dedup();}
+                let e=a.iter().map(Vec::len).sum();
+                let g=CsrStorage::from_rows(n,e,n*256+64,a.iter().map(|row|row.iter().copied())).unwrap();
+                let root=id(map(0));let cap=n;
+                let bytes=dense_bfs_memory(n,cap).unwrap().admission_bytes;
+                let expected=g.affected_dense(root,cap,bytes).unwrap();
+                assert_eq!(expected.len(),r);
+                let mut seen=vec![false;n];for v in &expected{assert!(!seen[v.index()]);seen[v.index()]=true;}
+                for i in 0..n{assert_eq!(seen[map(i)],i<r);}
+                let l=ResourceLedger::new(n*256+4096);
+                let mut times:[Vec<u64>;4]=std::array::from_fn(|_|Vec::new());
+                let mut routes=[Route::Inline;2];
+                for i in 0..24{for j in 0..4{
+                    let mode=(i+j)%4;let start=Instant::now();
+                    let ns=if mode==2{
+                        let _lease=l.reserve(bytes).unwrap();
+                        let out=g.affected_dense(root,cap,bytes).unwrap();
+                        black_box(&out);let ns=start.elapsed().as_nanos() as u64;
+                        assert_eq!(out,expected);ns
+                    }else{
+                        let out=if mode==3{accounted_sparse(&g,root,cap,&l)}
+                            else{run_policy(&g,root,cap,&l,None,if mode==0{&old}else{&new})}.unwrap();
+                        black_box(out.as_slice());let ns=start.elapsed().as_nanos() as u64;
+                        assert_eq!(out.as_slice(),expected.as_slice());
+                        if mode<2{routes[mode]=out.route;}ns
+                    };
+                    assert_eq!(l.reserved(),0);
+                    if i>=3{times[mode].push(ns);}
+                }}
+                for t in &mut times{assert_eq!(t.len(),21);t.sort_unstable();}
+                let q:[u64;4]=std::array::from_fn(|i|times[i][10]);
+                let best=q[2].min(q[3]);
+                let regret=[q[0].saturating_sub(best),q[1].saturating_sub(best)];
+                for i in 0..2{sums[i]+=u128::from(regret[i]);}
+                count+=1;
+                println!("{family},{n},{r},{:?},{:?},{},{},{},{},{},{}",routes[0],routes[1],q[0],q[1],q[2],q[3],regret[0],regret[1]);
+            }
+        }
+    }
+    assert_eq!(count,120);
+    println!("R1_SUMMARY,count={count},old_regret_ns={},new_regret_ns={},reduction_pct={:?}",sums[0],sums[1],if sums[0]>0{Some(100.0*(1.0-sums[1] as f64/sums[0] as f64))}else{None});
+}
