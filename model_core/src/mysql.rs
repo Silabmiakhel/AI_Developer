@@ -84,6 +84,12 @@ CREATE TABLE IF NOT EXISTS deputy_distilled_skills (
  created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
  INDEX idx_deputy_skill_active (active,skill_confidence_ppm,skill_id), INDEX idx_deputy_skill_claim (target_claim,active)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS deputy_skill_source_books (
+ book_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+ skill_id CHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ PRIMARY KEY (book_id,skill_id), INDEX idx_deputy_skill_book_skill (skill_id),
+ CONSTRAINT fk_deputy_skill_book_skill FOREIGN KEY (skill_id) REFERENCES deputy_distilled_skills(skill_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS deputy_cross_book_discoveries (
  discovery_id CHAR(128) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
  book_a VARCHAR(255) NOT NULL, book_b VARCHAR(255) NOT NULL,
@@ -458,6 +464,10 @@ impl Mysql {
         let mut tx = conn.start_transaction(mysql::TxOpts::default()).map_err(|e| e.to_string())?;
         let old: Option<bool> = tx.exec_first("SELECT is_active FROM knowledge_books WHERE id=? FOR UPDATE", (id,)).map_err(|e| e.to_string())?;
         if let Some(old) = old {
+            if !active {
+                let book:Option<String>=tx.exec_first("SELECT id FROM knowledge_books WHERE id=?",(id,)).map_err(|e|e.to_string())?;
+                if let Some(book)=book{invalidate_book_skills_tx(&mut tx,&book)?;}
+            }
             if old != active {
                 tx.exec_drop("UPDATE knowledge_books SET is_active=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (active,id)).map_err(|e| e.to_string())?;
             }
@@ -519,8 +529,12 @@ impl Mysql {
     pub fn delete_book(&self, id: &str) -> Result<(), String> {
         // Child rows use ON DELETE CASCADE; the index file itself is removed by the caller.
         let mut conn = self.conn()?;
-        conn.exec_drop("DELETE FROM knowledge_books WHERE id = ?", (id,))
-            .map_err(|e| format!("delete_book: {}", e))
+        let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
+        let canonical:Option<String>=tx.exec_first("SELECT id FROM knowledge_books WHERE id=? FOR UPDATE",(id,)).map_err(|e|e.to_string())?;
+        if let Some(book)=canonical {invalidate_book_skills_tx(&mut tx,&book)?;}
+        tx.exec_drop("DELETE FROM knowledge_books WHERE id = ?", (id,))
+            .map_err(|e| format!("delete_book: {}", e))?;
+        tx.commit().map_err(|e|e.to_string())
     }
 }
 
@@ -669,14 +683,18 @@ impl Mysql {
 
     pub fn clear_book_chunks(&self, book_id: &str) -> Result<(), String> {
         let mut conn = self.conn()?;
-        conn.exec_drop("DELETE FROM knowledge_chunks WHERE book_id = ?", (book_id,))
+        let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
+        let canonical:Option<String>=tx.exec_first("SELECT id FROM knowledge_books WHERE id=? FOR UPDATE",(book_id,)).map_err(|e|e.to_string())?;
+        if let Some(book)=canonical {invalidate_book_skills_tx(&mut tx,&book)?;}
+        tx.exec_drop("DELETE FROM knowledge_chunks WHERE book_id = ?", (book_id,))
             .map_err(|e| format!("clear_book_chunks: {}", e))?;
-        conn.exec_drop(
+        tx.exec_drop(
             "UPDATE knowledge_books SET total_chunks = 0, total_vectors = 0,
              indexed_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (book_id,),
         )
-        .map_err(|e| format!("reset_book_counts: {}", e))
+        .map_err(|e| format!("reset_book_counts: {}", e))?;
+        tx.commit().map_err(|e|e.to_string())
     }
 
     pub fn get_logs(&self, book_id: Option<&str>, limit: i32) -> Result<Vec<(String, Option<String>, String, String)>, String> {
@@ -728,11 +746,15 @@ impl Mysql {
 
     pub fn set_content_hash(&self, id: &str, hash: &str, model: &str, version: &str) -> Result<(), String> {
         let mut conn = self.conn()?;
-        conn.exec_drop(
+        let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
+        let canonical:Option<String>=tx.exec_first("SELECT id FROM knowledge_books WHERE id=? FOR UPDATE",(id,)).map_err(|e|e.to_string())?;
+        if let Some(book)=canonical {invalidate_book_skills_tx(&mut tx,&book)?;}
+        tx.exec_drop(
             "UPDATE knowledge_books SET content_hash = ?, embedding_model = ?,
              embedding_version = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (hash, model, version, id),
-        ).map_err(|e| format!("set_content_hash: {}", e))
+        ).map_err(|e| format!("set_content_hash: {}", e))?;
+        tx.commit().map_err(|e|e.to_string())
     }
 
     pub fn upsert_index(&self, book_id: &str, index_type: &str, index_file: &str, count: i32, dim: i32) -> Result<(), String> {
@@ -1457,6 +1479,52 @@ mod opt12_1_tests {
     }
     #[test]
     #[ignore = "Requires live MySQL and temporary database writes; run alone"]
+    fn opt12_3_live_mysql_book_hook_and_reverse_index(){
+        let db=Mysql::new().unwrap();db.init_schema().unwrap();db.init_schema().unwrap();
+        let model=format!("opt12-test-{}",simple_uuid());let book=simple_uuid();
+        struct BookGuard<'a>{db:&'a Mysql,id:String}
+        impl Drop for BookGuard<'_>{fn drop(&mut self){if let Err(e)=self.db.delete_book(&self.id){eprintln!("book cleanup failed: {}",e);}}}
+        let book_guard=BookGuard{db:&db,id:book.clone()};
+        db.conn().unwrap().exec_drop("INSERT INTO knowledge_books (id,title,status) VALUES (?,?,'uploaded')",(&book,"OPT-12.3 fixture")).unwrap();
+        let id=|s:&str|EvidenceIdentity::derive("opt12-2-test",&model,s);
+        let make=|n:usize|{
+            let (mut e,_)=fixture(n,ExperienceVerdict::Distilled);
+            e.teacher_model=model.clone();e.experience_id=id(&n.to_string());e.target_claim=id("target");
+            let p=id("premise");e.derivation_digest=EvidenceIdentity::derive("typed-derivation-v1",&e.target_claim.to_hex(),&p.to_hex());
+            let mapping=(e.experience_id,vec![p]);(e,mapping)
+        };
+        let (a,p)=make(1);let (b,q)=make(2);
+        let (_,sa)=synthesize_governed_skills(std::slice::from_ref(&a),&[p]).unwrap();
+        let (_,sb)=synthesize_governed_skills(std::slice::from_ref(&b),&[q]).unwrap();
+        let guard=Cleanup{db:&db,model:model.clone(),experiences:vec![a.experience_id.to_hex(),b.experience_id.to_hex()],skills:vec![sa[0].skill_id.to_hex(),sb[0].skill_id.to_hex()],discoveries:vec![]};
+        let ok=approval(true);
+        db.persist_distillation_with_sources(&ok,std::slice::from_ref(&a),&sa,&[],&[(a.experience_id,vec![book.clone()])]).unwrap();
+        db.persist_distillation_with_sources(&ok,std::slice::from_ref(&b),&sb,&[],&[(b.experience_id,vec![book.clone()])]).unwrap();
+        let skill=sa[0].skill_id;
+        let rows=db.load_governed_skills(true).unwrap();
+        let merged=rows.iter().find(|s|s.skill_id==skill).unwrap();
+        assert_eq!(merged.supporting_experiences.len(),2);
+        assert!(!rows.iter().any(|s|s.skill_id==sb[0].skill_id));
+        assert!(db.transition_skill_lifecycle(&ok,&skill,"active").unwrap());
+        for _ in 0..3{assert!(db.record_skill_runtime_outcome(&ok,&skill,false).unwrap());}
+        let state=||db.load_skill_lifecycle().unwrap().into_iter().find(|s|s.skill_id==skill.to_hex()).unwrap();
+        assert_eq!(state().lifecycle_state,"needs_review");assert_eq!(state().runtime_failure_count,3);
+        let n:Option<u64>=db.conn().unwrap().exec_first("SELECT COUNT(*) FROM deputy_skill_source_books WHERE book_id=? AND skill_id=?",(&book,skill.to_hex())).unwrap();
+        assert_eq!(n,Some(1));
+        assert!(db.set_book_active(&book,false).unwrap());
+        assert_eq!(state().lifecycle_state,"invalidated_source_changed");
+        assert!(db.transition_skill_lifecycle(&ok,&skill,"active").is_err());
+        assert!(!db.load_governed_skills(false).unwrap().iter().any(|s|s.skill_id==skill));
+        guard.clean().unwrap();
+        assert!(!db.load_skill_lifecycle().unwrap().iter().any(|s|s.skill_id==skill.to_hex()));
+        assert!(!db.load_teacher_calibrations().unwrap().iter().any(|c|c.teacher_model==model));
+        for eid in &guard.experiences{let n:Option<u64>=db.conn().unwrap().exec_first("SELECT COUNT(*) FROM deputy_distilled_experiences WHERE experience_id=?",(eid,)).unwrap();assert_eq!(n,Some(0));}
+        let n:Option<u64>=db.conn().unwrap().exec_first("SELECT COUNT(*) FROM deputy_skill_source_books WHERE book_id=?",(&book,)).unwrap();assert_eq!(n,Some(0));
+        db.delete_book(&book).unwrap();assert!(db.get_book(&book).unwrap().is_none());drop(book_guard);
+        println!("[PASS] OPT-12.3 reverse index and automatic book hook; [CLEANUP PASS]");
+    }
+    #[test]
+    #[ignore = "Requires live MySQL and temporary database writes; run alone"]
     fn opt12_1_live_mysql_distillation_persistence(){
         let db=Mysql::new().unwrap();db.init_schema().unwrap();
         let model=format!("opt12-test-{}",simple_uuid());
@@ -1539,7 +1607,13 @@ fn migrate_skill_lifecycle(conn:&mut mysql::PooledConn)->Result<(),String>{
     }
     let n:Option<u64>=conn.query_first("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='deputy_distilled_skills' AND INDEX_NAME='uq_deputy_skill_structure' AND NON_UNIQUE=0").map_err(|e|e.to_string())?;
     if n==Some(0){conn.query_drop("ALTER TABLE deputy_distilled_skills ADD UNIQUE INDEX uq_deputy_skill_structure (structural_signature)").map_err(|e|format!("structural migration requires duplicate review: {}",e))?;}
-    Ok(())
+    conn.query_drop("CREATE TABLE IF NOT EXISTS deputy_skill_source_books (  book_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,  skill_id CHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,  PRIMARY KEY (book_id,skill_id), INDEX idx_deputy_skill_book_skill (skill_id),  CONSTRAINT fk_deputy_skill_book_skill FOREIGN KEY (skill_id) REFERENCES deputy_distilled_skills(skill_id) ON DELETE CASCADE ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4").map_err(|e|e.to_string())?;
+    let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
+    let rows:Vec<(String,String)>=tx.query("SELECT skill_id,source_books_json FROM deputy_distilled_skills ORDER BY skill_id FOR UPDATE").map_err(|e|e.to_string())?;
+    for (id,books) in rows{for book in parse_source_books(&books)?{
+        tx.exec_drop("INSERT INTO deputy_skill_source_books (book_id,skill_id) VALUES (?,?) ON DUPLICATE KEY UPDATE skill_id=skill_id",(&book,&id)).map_err(|e|e.to_string())?;
+    }}
+    tx.commit().map_err(|e|e.to_string())
 }
 fn merge_persisted_skill(tx:&mut mysql::Transaction<'_>,s:&DistilledSkill,books:&[String],complete:bool)->Result<(),String>{
     let sig=structural_signature(&s.target_claim,&s.required_premises).to_hex();
@@ -1553,7 +1627,8 @@ fn merge_persisted_skill(tx:&mut mysql::Transaction<'_>,s:&DistilledSkill,books:
     // Unknown historical provenance cannot be repaired by adding unrelated new evidence.
     let state=if row.5=="invalidated_source_changed"{"invalidated_source_changed"}else if !complete||row.4=="[]"||row.5=="needs_review"{"needs_review"}else{"pending_review"};
     tx.exec_drop("UPDATE deputy_distilled_skills SET supporting_experiences_json=?,source_books_json=?,skill_confidence_ppm=LEAST(skill_confidence_ppm,?),min_supporting_books=LEAST(min_supporting_books,?),depth=GREATEST(depth,?),active=0,lifecycle_state=? WHERE skill_id=?",
-        (deputy_id_json(&ids),source_json(&merged),s.skill_confidence_ppm,s.min_supporting_books as u64,s.depth as u64,state,row.0)).map_err(|e|e.to_string())?;
+        (deputy_id_json(&ids),source_json(&merged),s.skill_confidence_ppm,s.min_supporting_books as u64,s.depth as u64,state,&row.0)).map_err(|e|e.to_string())?;
+    for book in merged {tx.exec_drop("INSERT INTO deputy_skill_source_books (book_id,skill_id) VALUES (?,?) ON DUPLICATE KEY UPDATE skill_id=skill_id",(&book,&row.0)).map_err(|e|e.to_string())?;}
     Ok(())
 }
 fn lifecycle_transition(from:&str,to:&str)->bool{
@@ -1594,8 +1669,7 @@ impl Mysql{
     pub(crate) fn invalidate_skills_for_book(&self,approval:&CycleApproval,book_id:&str)->Result<usize,String>{
         if !approval.is_approved()||!valid_source_books(&[book_id.to_owned()]){return Err("source invalidation denied".into());}
         let mut conn=self.conn()?;let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
-        tx.exec_drop("UPDATE deputy_distilled_skills SET lifecycle_state='invalidated_source_changed',active=0 WHERE lifecycle_state<>'invalidated_source_changed' AND JSON_CONTAINS(source_books_json,JSON_QUOTE(?))",(book_id,)).map_err(|e|e.to_string())?;
-        let n=usize::try_from(tx.affected_rows()).map_err(|_|"invalidation count overflow")?;
+        let n=invalidate_book_skills_tx(&mut tx,book_id)?;
         tx.commit().map_err(|e|e.to_string())?;Ok(n)
     }
     pub(crate) fn load_skill_lifecycle(&self)->Result<Vec<PersistedSkillState>,String>{
@@ -1607,4 +1681,14 @@ impl Mysql{
             Ok(PersistedSkillState{skill_id:id,lifecycle_state:state,source_books:parse_source_books(&books)?,runtime_success_count:s,runtime_failure_count:f})
         }).collect()
     }
+}
+
+fn invalidate_book_skills_tx(tx:&mut mysql::Transaction<'_>,book:&str)->Result<usize,String>{
+    let ids:Vec<String>=tx.exec("SELECT skill_id FROM deputy_skill_source_books WHERE book_id=? ORDER BY skill_id FOR UPDATE",(book,)).map_err(|e|e.to_string())?;
+    let mut n=0usize;
+    for id in ids{
+        tx.exec_drop("UPDATE deputy_distilled_skills SET lifecycle_state='invalidated_source_changed',active=0 WHERE skill_id=? AND lifecycle_state<>'invalidated_source_changed'",(&id,)).map_err(|e|e.to_string())?;
+        n=n.checked_add(usize::try_from(tx.affected_rows()).map_err(|_|"invalidation overflow")?).ok_or("invalidation overflow")?;
+    }
+    Ok(n)
 }

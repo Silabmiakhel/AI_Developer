@@ -250,3 +250,45 @@ mod multi_book_tests {
         assert!(validate_kb_selections(&[]).is_err());
     }
 }
+
+enum SkillAdminAction {
+    Lifecycle(crate::kernel::evidence::identity::EvidenceIdentity,String),
+    Feedback(crate::kernel::evidence::identity::EvidenceIdentity,bool),
+}
+fn parse_skill_admin(root:&crate::json::Json,approval:&CycleApproval)->Result<SkillAdminAction,&'static str>{
+    use crate::kernel::evidence::identity::EvidenceIdentity;
+    if !approval.is_approved(){return Err("cycle approval required");}
+    let id=EvidenceIdentity::from_hex(root.get_str("skill_id").ok_or("skill id required")?).map_err(|_|"invalid skill id")?;
+    match root.get_str("action"){
+        Some("skill_lifecycle")=>{
+            let state=root.get_str("next_state").ok_or("state required")?;
+            if !matches!(state,"active"|"needs_review")||root.get("succeeded").is_some(){return Err("invalid lifecycle fields");}
+            Ok(SkillAdminAction::Lifecycle(id,state.to_owned()))
+        }
+        Some("skill_feedback")=>{
+            if root.get("next_state").is_some(){return Err("invalid feedback fields");}
+            Ok(SkillAdminAction::Feedback(id,root.get_bool("succeeded").ok_or("boolean outcome required")?))
+        }
+        _=>Err("unknown skill action")
+    }
+}
+pub(crate) fn run_skill_admin(db:&crate::mysql::Mysql,approval:&CycleApproval,root:&crate::json::Json)->Result<String,&'static str>{
+    let changed=match parse_skill_admin(root,approval)?{
+        SkillAdminAction::Lifecycle(id,state)=>db.transition_skill_lifecycle(approval,&id,&state),
+        SkillAdminAction::Feedback(id,succeeded)=>db.record_skill_runtime_outcome(approval,&id,succeeded),
+    }.map_err(|_|"skill action rejected")?;
+    if !changed{return Err("skill not found");}
+    typed_synthesis::persisted_governed_skill_library_json(db)
+}
+#[test]
+fn opt12_3_skill_admin_contract(){
+    let mut approval=CycleApproval{teacher_authorized:true,kb_evidence_verified:true,validation_approved:true,experiment_approved:true};
+    let id="a".repeat(128);
+    let parse=|action:&str,fields:&str|crate::json::Json::parse(&format!(r#"{{"action":"{}","skill_id":"{}",{}}}"#,action,id,fields)).unwrap();
+    assert!(parse_skill_admin(&parse("skill_lifecycle",r#""next_state":"active""#),&approval).is_ok());
+    assert!(parse_skill_admin(&parse("skill_lifecycle",r#""next_state":"pending_review""#),&approval).is_err());
+    assert!(parse_skill_admin(&parse("skill_feedback",r#""succeeded":false"#),&approval).is_ok());
+    assert!(parse_skill_admin(&parse("skill_feedback",r#""succeeded":"false""#),&approval).is_err());
+    approval.validation_approved=false;
+    assert!(parse_skill_admin(&parse("skill_feedback",r#""succeeded":true"#),&approval).is_err());
+}

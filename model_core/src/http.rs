@@ -188,6 +188,13 @@ pub(crate) fn deputy_route_with_db(method: &str, path: &str, body: &[u8], header
         v.as_f64().filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= 9007199254740991.0).map(|n| n as u64)
     }
     if matches!(path,"/api/deputy/admin"|"/api/deputy/admin/") {
+        if matches!(root.get_str("action"),Some("skill_lifecycle"|"skill_feedback")){
+            let Some(db)=db else{return Some(error("503 Service Unavailable","KB unavailable"));};
+            return Some(match crate::deputy::run_skill_admin(db,&approval,&root){
+                Ok(json)=>response("200 OK",json),
+                Err(_)=>error("400 Bad Request","Skill action rejected or report unavailable"),
+            });
+        }
         if root.get_str("action")!=Some("synthesize_typed") { return Some(error("400 Bad Request","Unknown deputy action")); }
         if root.get_bool("approved")!=Some(true) { return Some(error("403 Forbidden","Explicit synthesis approval required")); }
         let parsed=(|| {
