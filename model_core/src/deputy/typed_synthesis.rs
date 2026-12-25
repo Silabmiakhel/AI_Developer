@@ -58,6 +58,7 @@ pub(crate) fn typed_synthesis_report_json(graph:&TypedGraph)->Result<String,&'st
     use std::fmt::Write;
     use typed_synthesis::ClaimStatus;
     const MAX_JSON:usize=256*1024;
+    let chains=graph.analyze_reasoning_chains()?;
     let s=graph.summary();
     let mut out=format!(r#"{{"ok":true,"automatic_learning":false,"summary":{{"books":{},"chunks":{},"evidence":{},"claims":{},"derived_from":{},"supports":{},"related_to":{},"contradicts":{}}},"claims":["#,
         s.books,s.chunks,s.evidence,s.claims,s.derived_from,s.supports,s.related_to,s.contradicts);
@@ -68,6 +69,44 @@ pub(crate) fn typed_synthesis_report_json(graph:&TypedGraph)->Result<String,&'st
             r.claim_id.to_hex(),r.supporting_books,r.supporting_evidence,r.direct_contradictions,r.evidence_contradictions,status).map_err(|_|"report serialization failed")?;
         if out.len()>MAX_JSON-2 { return Err("typed report byte budget"); }
     }
+    out.push_str(r#"],"reasoning_chains":["#);
+    for (i,r) in chains.into_iter().enumerate() {
+        if i!=0 { out.push(','); }
+        write!(&mut out,r#"{{"claim_id":"{}","premises":["#,r.step.claim_id.to_hex()).map_err(|_|"report serialization failed")?;
+        for (j,id) in r.step.premises.iter().enumerate() {
+            if j!=0 { out.push(','); }
+            write!(&mut out,r#""{}""#,id.to_hex()).map_err(|_|"report serialization failed")?;
+            if out.len()>MAX_JSON-2 { return Err("typed report byte budget"); }
+        }
+        let status=match r.status { ClaimStatus::Uncontested=>"uncontested",ClaimStatus::Contested=>"contested",ClaimStatus::Unsupported=>"unsupported" };
+        write!(&mut out,r#"],"depth":{},"min_supporting_books":{},"root_evidence":{},"contested_ancestors":{},"status":"{}"}}"#,
+            r.depth,r.min_supporting_books,r.root_evidence,r.contested_ancestors,status).map_err(|_|"report serialization failed")?;
+        if out.len()>MAX_JSON-2 { return Err("typed report byte budget"); }
+    }
     out.push_str("]}");
+    if out.len()>MAX_JSON { return Err("typed report byte budget"); }
     Ok(out)
+}
+
+#[cfg(test)]
+#[test]
+fn reasoning_json_contract() {
+    use typed_synthesis::{Source,ApprovedDerivation};
+    let books=|| (0..2).map(|i| {
+        let digest=format!("{:064x}",i);
+        ApprovedBook{book:format!("b{}",i),book_digest:"b".repeat(64),approval:format!("a{}",i),
+            answer_digest:digest.clone(),sources:vec![Source{chunk:"c".into(),digest,vector:1f32.to_le_bytes().to_vec(),
+                dim:1,model:"m".into(),version:"1".into(),exact_answer:true}]}
+    }).collect::<Vec<_>>();
+    let base=typed_synthesis::synthesize_multi_book_with_threshold(books(),900000,&[]).unwrap();
+    let ids:Vec<_>=base.analyze_claims().into_iter().map(|r|r.claim_id).collect();
+    let (g,_)=typed_synthesis::synthesize_reasoning_with_threshold(books(),900000,&[],
+        &[ApprovedDerivation{dependent:ids[1],premises:vec![ids[0]],derivation_id:"test".into(),approved:true}]).unwrap();
+    let out=typed_synthesis_report_json(&g).unwrap();
+    assert_eq!(out,typed_synthesis_report_json(&g).unwrap());
+    let json=crate::json::Json::parse(&out).unwrap();
+    assert_eq!(json.get_bool("automatic_learning"),Some(false));
+    assert!(json.get("reasoning_chains").is_some());
+    assert!(out.contains(&format!(r#""premises":["{}"],"depth":1,"min_supporting_books":1,"root_evidence":2"#,ids[0].to_hex())));
+    assert!(out.len()<=256*1024);
 }

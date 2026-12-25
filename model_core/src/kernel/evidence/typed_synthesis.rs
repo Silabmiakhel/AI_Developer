@@ -785,3 +785,113 @@ mod reasoning_tests {
         assert!(g.validate().is_err());
     }
 }
+
+/// Trusted reviewer input; approval is an attestation, not a proof.
+pub(crate) struct ApprovedDerivation {
+    pub dependent: EvidenceIdentity,
+    pub premises: Vec<EvidenceIdentity>,
+    pub derivation_id: String,
+    pub approved: bool,
+}
+#[derive(Debug,PartialEq,Eq)]
+pub(crate) struct DerivationReceipt {
+    pub dependent: EvidenceIdentity,
+    pub derivation_id: String,
+    pub derivation_digest: EvidenceIdentity,
+}
+
+/// One conjunctive premise set per dependent; alternative rules are not
+/// silently merged. Return graph and receipts together only after validation.
+pub(crate) fn synthesize_reasoning_with_threshold(books:Vec<ApprovedBook>,threshold_ppm:u32,
+    contradictions:&[ApprovedContradiction],derivations:&[ApprovedDerivation])
+    ->Result<(TypedGraph,Vec<DerivationReceipt>),&'static str> {
+    let graph=synthesize_multi_book_with_threshold(books,threshold_ppm,contradictions)?;
+    apply_approved_derivations(graph,derivations)
+}
+
+fn apply_approved_derivations(mut graph:TypedGraph,derivations:&[ApprovedDerivation])
+    ->Result<(TypedGraph,Vec<DerivationReceipt>),&'static str> {
+    use std::collections::HashMap;
+    if derivations.len()>MAX_REASONING_CLAIMS { return Err("derivation budget"); }
+    let index:HashMap<_,_>=graph.nodes.iter().enumerate()
+        .filter(|(_,n)|n.kind==Kind::Claim).map(|(i,n)|(n.id,i)).collect();
+    let mut dependents=HashSet::new();
+    let mut ids=HashSet::new();
+    let mut receipts=Vec::with_capacity(derivations.len());
+    for d in derivations {
+        if !d.approved || d.derivation_id.trim().is_empty() || d.derivation_id.len()>256 ||
+            d.premises.is_empty() || d.premises.len()>MAX_REASONING_CLAIMS ||
+            !ids.insert(d.derivation_id.as_str()) || !dependents.insert(d.dependent) {
+            return Err("invalid approved derivation");
+        }
+        let dependent=*index.get(&d.dependent).ok_or("unknown dependent claim")?;
+        let mut premises=d.premises.clone();
+        premises.sort_unstable_by(|a,b|a.as_bytes().cmp(b.as_bytes()));
+        if premises.windows(2).any(|w|w[0]==w[1]) { return Err("duplicate premise"); }
+        // Fixed-width hex identities make concatenation unambiguous. The
+        // external derivation ID is metadata, deliberately excluded from hash.
+        let mut canonical=String::with_capacity(premises.len()*128);
+        for premise in premises {
+            let i=*index.get(&premise).ok_or("unknown premise claim")?;
+            graph.edge(dependent,i,Relation::DerivedFrom)?;
+            canonical.push_str(&premise.to_hex());
+        }
+        receipts.push(DerivationReceipt{dependent:d.dependent,derivation_id:d.derivation_id.clone(),
+            derivation_digest:EvidenceIdentity::derive("typed-derivation-v1",&d.dependent.to_hex(),&canonical)});
+    }
+    graph.validate()?;
+    graph.analyze_reasoning_chains()?;
+    receipts.sort_unstable_by(|a,b|a.dependent.as_bytes().cmp(b.dependent.as_bytes()));
+    Ok((graph,receipts))
+}
+
+#[cfg(test)]
+mod derivation_tests {
+    use super::*;
+    fn books(n:usize)->Vec<ApprovedBook> {
+        (0..n).map(|i|{
+            let digest=format!("{:064x}",i);
+            ApprovedBook{book:format!("b{}",i),book_digest:"b".repeat(64),approval:format!("a{}",i),
+                answer_digest:digest.clone(),sources:vec![Source{chunk:"c".into(),digest,
+                vector:1f32.to_le_bytes().to_vec(),dim:1,model:"m".into(),version:"1".into(),exact_answer:true}]}
+        }).collect()
+    }
+    fn claims(n:usize)->Vec<EvidenceIdentity> {
+        synthesize_multi_book_with_threshold(books(n),900000,&[]).unwrap().nodes.into_iter()
+            .filter(|n|n.kind==Kind::Claim).map(|n|n.id).collect()
+    }
+    fn rule(c:EvidenceIdentity,p:Vec<EvidenceIdentity>,id:&str)->ApprovedDerivation {
+        ApprovedDerivation{dependent:c,premises:p,derivation_id:id.into(),approved:true}
+    }
+    #[test]
+    fn derivation_multilevel_and_digest() {
+        let c=claims(4);
+        let a=rule(c[2],vec![c[0],c[1]],"first");
+        let b=rule(c[3],vec![c[2]],"second");
+        let (g,r)=synthesize_reasoning_with_threshold(books(4),900000,&[],&[a,b]).unwrap();
+        let (_,s)=synthesize_reasoning_with_threshold(books(4),900000,&[],
+            &[rule(c[3],vec![c[2]],"renamed2"),rule(c[2],vec![c[1],c[0]],"renamed1")]).unwrap();
+        assert_eq!(r.iter().map(|x|x.derivation_digest).collect::<Vec<_>>(),
+            s.iter().map(|x|x.derivation_digest).collect::<Vec<_>>());
+        let reports=g.analyze_reasoning_chains().unwrap();
+        let last=reports.iter().find(|x|x.step.claim_id==c[3]).unwrap();
+        assert_eq!(last.depth,2); assert_eq!(last.root_evidence,4);
+    }
+    #[test]
+    fn derivation_rejects_invalid_inputs() {
+        let c=claims(2);
+        let mut unapproved=rule(c[1],vec![c[0]],"a"); unapproved.approved=false;
+        for rules in [vec![unapproved],vec![rule(c[1],vec![c[0],c[0]],"a")],
+            vec![rule(c[1],vec![EvidenceIdentity::derive("missing","","")],"a")],
+            vec![rule(c[1],vec![c[0]],"a"),rule(c[0],vec![c[1]],"b")]] {
+            assert!(synthesize_reasoning_with_threshold(books(2),900000,&[],&rules).is_err());
+        }
+    }
+    #[test]
+    fn derivation_depth_limit() {
+        let c=claims(18);
+        let rules:Vec<_>=(1..18).map(|i|rule(c[i],vec![c[i-1]],&i.to_string())).collect();
+        assert!(synthesize_reasoning_with_threshold(books(18),900000,&[],&rules[..16]).is_ok());
+        assert!(synthesize_reasoning_with_threshold(books(18),900000,&[],&rules).is_err());
+    }
+}
