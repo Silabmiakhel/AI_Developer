@@ -1,3 +1,4 @@
+mod deputy_evaluation;
 mod execution_telemetry;
 #[cfg(test)]
 mod concurrency_stress_benchmark;
@@ -94,13 +95,7 @@ const PUBLISHING: u64 = 1 << 63;
 /// before invoking this hook. This function validates structural policy bounds only.
 /// No automatic Deputy learning or production routing is enabled.
 pub fn update_policy(next: SelectionPolicy) -> Result<u64, &'static str> {
-    if next.max_dense_bytes == 0 || next.max_dense_nodes == 0 {
-        return Err("zero policy ceiling");
-    }
-    if next.min_discovered > 32 || next.min_scanned > 128
-        || next.min_discovered > next.max_dense_nodes {
-        return Err("invalid probe threshold");
-    }
+    validate_policy(&next)?;
     let current = POLICY_VERSION.load(Ordering::Acquire);
     if current & PUBLISHING != 0 { return Err("policy publication busy"); }
     if current == PUBLISHING - 1 { return Err("policy version exhausted"); }
@@ -111,6 +106,17 @@ pub fn update_policy(next: SelectionPolicy) -> Result<u64, &'static str> {
     let version = current + 1;
     POLICY_VERSION.store(version, Ordering::Release);
     Ok(version)
+}
+
+fn validate_policy(next: &SelectionPolicy) -> Result<(), &'static str> {
+    if next.max_dense_bytes == 0 || next.max_dense_nodes == 0 {
+        return Err("zero policy ceiling");
+    }
+    if next.min_discovered > 32 || next.min_scanned > 128
+        || next.min_discovered > next.max_dense_nodes {
+        return Err("invalid probe threshold");
+    }
+    Ok(())
 }
 
 fn versioned_policy_snapshot() -> (u64, Arc<SelectionPolicy>) {
