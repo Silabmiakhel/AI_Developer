@@ -1,6 +1,6 @@
 //! Deterministic contention and generation retention tests.
 use super::{resource_ledger::ResourceLedger,generation_accounting::AccountedGeneration};
-use std::sync::{Arc,Barrier};
+use std::sync::Barrier;
 use arc_swap::ArcSwap;
 
 #[test]
