@@ -92,20 +92,17 @@ fn policy_snapshot() -> Arc<SelectionPolicy> { POLICY.load_full() }
 pub fn status_json() -> String {
     let t = telemetry().snapshot();
     let p = policy_snapshot();
-    serde_json::json!({
-        "live_routing": false,
-        "leaf_hits": t.leaf_hits,
-        "stack_hits": t.stack_hits,
-        "dense_resumes": t.dense_resumes,
-        "sparse_fallbacks": t.sparse_fallbacks,
-        "budget_denials": t.budget_denials,
-        "policy": {
-            "max_dense_bytes": p.max_dense_bytes,
-            "max_dense_nodes": p.max_dense_nodes,
-            "min_discovered": p.min_discovered,
-            "min_scanned": p.min_scanned
-        }
-    }).to_string()
+    format!(
+        concat!(
+            "{{\"live_routing\":false,\"leaf_hits\":{},\"stack_hits\":{},",
+            "\"dense_resumes\":{},\"sparse_fallbacks\":{},\"budget_denials\":{},",
+            "\"policy\":{{\"max_dense_bytes\":{},\"max_dense_nodes\":{},",
+            "\"min_discovered\":{},\"min_scanned\":{}}}}}"
+        ),
+        t.leaf_hits, t.stack_hits, t.dense_resumes, t.sparse_fallbacks,
+        t.budget_denials, p.max_dense_bytes, p.max_dense_nodes,
+        p.min_discovered, p.min_scanned
+    )
 }
 
 #[cfg(test)]
@@ -113,14 +110,20 @@ mod live_status_tests {
     use super::*;
     #[test]
     fn evidence_status_wiring() {
-        let status: serde_json::Value = serde_json::from_str(&crate::kernel::status_json()).unwrap();
-        let evidence = &status["evidence"];
-        assert_eq!(evidence["live_routing"], false);
-        for key in ["leaf_hits", "stack_hits", "dense_resumes", "sparse_fallbacks", "budget_denials"] {
-            assert!(evidence[key].is_u64());
+        let status = crate::kernel::status_json();
+        let evidence = status_json();
+        assert!(status.ends_with(&format!(",\"evidence\":{}}}", evidence)));
+        assert!(evidence.contains("\"live_routing\":false"));
+        let t = telemetry().snapshot();
+        for (key, value) in [
+            ("leaf_hits", t.leaf_hits), ("stack_hits", t.stack_hits),
+            ("dense_resumes", t.dense_resumes), ("sparse_fallbacks", t.sparse_fallbacks),
+            ("budget_denials", t.budget_denials),
+        ] {
+            assert!(evidence.contains(&format!("\"{}\":{}", key, value)));
         }
         let p = policy_snapshot();
-        assert_eq!(evidence["policy"]["max_dense_bytes"].as_u64(), Some(p.max_dense_bytes as u64));
+        assert!(evidence.contains(&format!("\"max_dense_bytes\":{}", p.max_dense_bytes)));
         assert!(Arc::ptr_eq(&p, &policy_snapshot()));
         assert!(std::ptr::eq(telemetry(), telemetry()));
     }
