@@ -810,3 +810,176 @@ impl Mysql {
         Ok(rows)
     }
 }
+
+
+#[cfg(test)]
+mod opt08_2_mysql_integration {
+    use super::*;
+    use crate::deputy::{kb_graph, run_kb_cycle, CycleApproval};
+
+    struct TestFixture<'a> {
+        db: &'a Mysql,
+        book_id: String,
+        chapter_id: String,
+        section_id: String,
+        chunk_id: String,
+        approval_id: String,
+        book_created: bool,
+        approval_created: bool,
+    }
+
+    impl<'a> TestFixture<'a> {
+        fn new(db: &'a Mysql) -> Self {
+            Self { db, book_id: simple_uuid(), chapter_id: simple_uuid(),
+                section_id: simple_uuid(), chunk_id: simple_uuid(),
+                approval_id: simple_uuid(), book_created: false, approval_created: false }
+        }
+
+        fn seed(&mut self) -> Result<(), String> {
+            let mut conn = self.db.conn()?;
+            conn.exec_drop(
+                "INSERT INTO knowledge_books (id,title,status,total_chunks,indexed_at,updated_at)
+                 VALUES (?,?,'indexed',1,CURRENT_TIMESTAMP - INTERVAL 10 MINUTE,CURRENT_TIMESTAMP - INTERVAL 10 MINUTE)",
+                (&self.book_id,"OPT-08.2 TEMPORARY TEST BOOK")).map_err(|e| e.to_string())?;
+            self.book_created = true;
+            conn.exec_drop("INSERT INTO knowledge_chapters (id,book_id,chapter_index,title) VALUES (?,?,1,?)",
+                (&self.chapter_id,&self.book_id,"Temporary chapter")).map_err(|e| e.to_string())?;
+            conn.exec_drop("INSERT INTO knowledge_sections (id,chapter_id,section_index,title) VALUES (?,?,1,?)",
+                (&self.section_id,&self.chapter_id,"Temporary section")).map_err(|e| e.to_string())?;
+            conn.exec_drop("INSERT INTO knowledge_chunks (id,book_id,chapter_id,section_id,chunk_index,page_number,text,token_count) VALUES (?,?,?,?,1,1,?,8)",
+                (&self.chunk_id,&self.book_id,&self.chapter_id,&self.section_id,"Synthetic evidence for OPT-08.2 integration.")).map_err(|e| e.to_string())?;
+            conn.exec_drop("INSERT INTO fast_aq_entries (id,question,answer,language,status,evidence_json) VALUES (?,?,?,'en','draft',JSON_ARRAY(?))",
+                (&self.approval_id,format!("OPT-08.2 TEST {}",self.approval_id),"Synthetic test answer",&self.book_id)).map_err(|e| e.to_string())?;
+            self.approval_created = true;
+            Ok(())
+        }
+
+        fn cleanup(&mut self) -> Result<(), String> {
+            let mut errors = Vec::new();
+            if self.approval_created {
+                match self.db.conn().and_then(|mut c| c.exec_drop(
+                    "DELETE FROM fast_aq_entries WHERE id=?",(&self.approval_id,)).map_err(|e| e.to_string())) {
+                    Ok(()) => self.approval_created = false,
+                    Err(e) => errors.push(e),
+                }
+            }
+            if self.book_created {
+                match self.db.delete_book(&self.book_id) {
+                    Ok(()) => self.book_created = false,
+                    Err(e) => errors.push(e),
+                }
+            }
+            if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+        }
+
+        fn verify_cleanup(&self) -> Result<(), String> {
+            let mut conn = self.db.conn()?;
+            for (table, query, id) in [
+                ("knowledge_books","SELECT COUNT(*) FROM knowledge_books WHERE id=?",&self.book_id),
+                ("knowledge_chapters","SELECT COUNT(*) FROM knowledge_chapters WHERE id=?",&self.chapter_id),
+                ("knowledge_sections","SELECT COUNT(*) FROM knowledge_sections WHERE id=?",&self.section_id),
+                ("knowledge_chunks","SELECT COUNT(*) FROM knowledge_chunks WHERE id=?",&self.chunk_id),
+                ("fast_aq_entries","SELECT COUNT(*) FROM fast_aq_entries WHERE id=?",&self.approval_id),
+            ] {
+                let count: Option<u64> = conn.exec_first(query,(id,)).map_err(|e| e.to_string())?;
+                if count != Some(0) { return Err(format!("Cleanup verification failed: {} / {}",table,id)); }
+                println!("[CLEANUP PASS] {}",table);
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for TestFixture<'_> {
+        fn drop(&mut self) {
+            if let Err(e) = self.cleanup() {
+                eprintln!("[OPT-08.2 CLEANUP ERROR] {}; book_id={}; approval_id={}",e,self.book_id,self.approval_id);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires live MySQL and temporary database writes; run alone"]
+    fn opt08_2_live_mysql_deputy_kb_cycle() {
+        let db = Mysql::new().expect("MySQL connection failed");
+        // Existing schema required: do not mutate schema or shared settings.
+        let mut fixture = TestFixture::new(&db);
+        println!("[OPT-08.2] book_id={}",fixture.book_id);
+        println!("[OPT-08.2] approval_id={}",fixture.approval_id);
+        println!("[OPT-08.2] chapter_id={}",fixture.chapter_id);
+        println!("[OPT-08.2] section_id={}",fixture.section_id);
+        println!("[OPT-08.2] chunk_id={}",fixture.chunk_id);
+        fixture.seed().expect("Fixture creation failed");
+
+        let approval = CycleApproval { teacher_authorized: true, kb_evidence_verified: true,
+            validation_approved: true, experiment_approved: true };
+        let status = || crate::json::Json::parse(&crate::kernel::evidence::status_json()).unwrap();
+        let initial = status();
+        let generation = initial.get_u64("snapshot_generation").unwrap();
+        let policy = initial.get_u64("policy_version").unwrap();
+        let rows = || db.deputy_kb_rows(&fixture.book_id,&fixture.approval_id).expect("KB query failed");
+        let cycle = |a: &CycleApproval| run_kb_cycle(&db,a,generation,&fixture.book_id,&fixture.approval_id,16);
+
+        assert!(rows().is_empty());
+        assert!(cycle(&approval).is_err());
+        println!("[PASS] Unapproved book rejected");
+
+        {
+            let mut conn = db.conn().unwrap();
+            conn.exec_drop("UPDATE fast_aq_entries SET status='approved',approved_by='OPT-08.2-TEST',approved_at=CURRENT_TIMESTAMP WHERE id=?",
+                (&fixture.approval_id,)).unwrap();
+            conn.exec_drop("UPDATE knowledge_books b JOIN fast_aq_entries a ON a.id=? SET b.updated_at=a.approved_at WHERE b.id=?",
+                (&fixture.approval_id,&fixture.book_id)).unwrap();
+            assert!(rows().is_empty());
+            assert!(cycle(&approval).is_err());
+            conn.exec_drop("UPDATE knowledge_books b JOIN fast_aq_entries a ON a.id=? SET b.updated_at=a.approved_at + INTERVAL 1 SECOND WHERE b.id=?",
+                (&fixture.approval_id,&fixture.book_id)).unwrap();
+            assert!(rows().is_empty());
+            assert!(cycle(&approval).is_err());
+            println!("[PASS] Stale approval rejected (equal and newer timestamps)");
+            conn.exec_drop("UPDATE knowledge_books b JOIN fast_aq_entries a ON a.id=? SET b.updated_at=a.approved_at - INTERVAL 10 MINUTE,b.indexed_at=a.approved_at - INTERVAL 10 MINUTE WHERE b.id=?",
+                (&fixture.approval_id,&fixture.book_id)).unwrap();
+        }
+        let extracted = rows();
+        assert_eq!(extracted.len(),4);
+        for (row,(kind,id)) in extracted.iter().zip([
+            ("book",&fixture.book_id),("chapter",&fixture.chapter_id),
+            ("section",&fixture.section_id),("chunk",&fixture.chunk_id)]) {
+            assert_eq!(row.0,kind);
+            assert_eq!(&row.1,id);
+        }
+        assert_eq!(extracted[3].4.len(),64);
+        let (names,edges) = kb_graph(&fixture.book_id,&extracted).unwrap();
+        assert_eq!(names.len(),4);
+        assert_eq!(edges,vec![(0,1),(1,2),(2,3)]);
+        assert!(names.iter().all(|n| n.len()==128 &&
+            crate::kernel::evidence::identity::EvidenceIdentity::from_hex(n).is_ok()));
+        println!("[PASS] Real MySQL hierarchy and cryptographic identities");
+
+        let denied = CycleApproval { teacher_authorized: true, kb_evidence_verified: false,
+            validation_approved: true, experiment_approved: true };
+        assert!(cycle(&denied).is_err());
+        assert_eq!(status().get_u64("snapshot_generation"),Some(generation));
+        let started = std::time::Instant::now();
+        let report = cycle(&approval).expect("Live MySQL Deputy KB cycle failed");
+        assert_eq!(report.experiment.snapshot_generation,generation+1);
+        assert_eq!(report.experiment.base_policy_version,policy);
+        assert_eq!(report.experiment.attempts,2);
+        assert_eq!(report.experiment.budget_denials,0);
+        println!("[PASS] Live Deputy KB cycle; publication={} us; experiment={} us; total={} us",
+            report.publication_us,report.experiment_us,started.elapsed().as_micros());
+        let after = status();
+        assert_eq!(after.get_bool("snapshot_ready"),Some(true));
+        assert_eq!(after.get_u64("snapshot_generation"),Some(generation+1));
+        assert_eq!(after.get_u64("snapshot_nodes"),Some(4));
+        assert_eq!(after.get_u64("snapshot_edges"),Some(3));
+        assert_eq!(after.get_u64("policy_version"),Some(policy));
+        assert_eq!(after.get_bool("live_routing"),Some(false));
+        let deputy = crate::json::Json::parse(&crate::deputy::settings_json()).unwrap();
+        let settings = deputy.get("settings").unwrap();
+        assert_eq!(settings.get_bool("automatic_learning"),Some(false));
+        assert_eq!(settings.get_bool("weight_training"),Some(false));
+        fixture.cleanup().expect("Explicit cleanup failed");
+        fixture.verify_cleanup().expect("Database cleanup verification failed");
+        println!("[OPT-08.2] ALL CONTRACT CHECKS PASSED");
+    }
+}
