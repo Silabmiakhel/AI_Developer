@@ -21,16 +21,12 @@ pub(super) struct CostInterval {
 // Intervals bound model scores, not measured latency or statistical confidence.
 pub(super) fn estimate(f:&GraphFeatures,engine:Engine,c:Coefficients)
     ->Result<CostInterval,&'static str>{
-    if f.nodes==0 || f.visit_cap==0 || f.visit_cap>f.nodes ||
-        f.root_degree>=f.nodes || f.root_degree>f.edges {
-        return Err("invalid features");
-    }
+    f.validate()?;
     if engine==Engine::Sparse && f.operation==Operation::ImpactOrder {
         return Err("unsupported operation");
     }
     // Successful complete traversal must include every direct neighbor.
-    let minimum=f.root_degree.checked_add(1).ok_or("cost overflow")?;
-    if minimum>f.visit_cap{return Err("visit limit");}
+    let minimum=f.root_degree+1; // Safe after validate(): degree < nodes.
     let (max_nodes,max_edges)=if f.root_degree==0{(1,0)}else{(f.visit_cap,f.edges)};
     let score=|visited:usize,edges:usize|->Result<u64,&'static str>{
         let term=|n:usize,k:u64|u64::try_from(n).ok().and_then(|n|n.checked_mul(k)).ok_or("cost overflow");
