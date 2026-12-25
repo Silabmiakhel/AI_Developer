@@ -55,6 +55,49 @@ pub fn db_config_from_env() -> Result<String, String> {
 }
 
 pub const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS deputy_teacher_calibrations (
+ teacher_model VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+ teacher_version VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+ distilled_count BIGINT UNSIGNED NOT NULL, contested_count BIGINT UNSIGNED NOT NULL,
+ unsupported_count BIGINT UNSIGNED NOT NULL, reliability_ppm INT UNSIGNED NOT NULL,
+ updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+ PRIMARY KEY (teacher_model,teacher_version), INDEX idx_deputy_reliability (reliability_ppm,teacher_model,teacher_version)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS deputy_distilled_experiences (
+ experience_id CHAR(128) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ target_claim CHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ derivation_digest CHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ verdict VARCHAR(32) NOT NULL, confidence_ppm INT UNSIGNED NOT NULL,
+ depth INT UNSIGNED NOT NULL, min_supporting_books INT UNSIGNED NOT NULL,
+ root_evidence INT UNSIGNED NOT NULL, contested_ancestors INT UNSIGNED NOT NULL,
+ teacher_model VARCHAR(512) COLLATE utf8mb4_bin NOT NULL, teacher_version VARCHAR(256) COLLATE utf8mb4_bin NOT NULL,
+ trace_id VARCHAR(256) NOT NULL, created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+ INDEX idx_deputy_experience_claim (target_claim,verdict),
+ INDEX idx_deputy_experience_teacher (teacher_model(191),teacher_version(128),verdict)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS deputy_distilled_skills (
+ skill_id CHAR(128) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ target_claim CHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ required_premises_json MEDIUMTEXT NOT NULL, supporting_experiences_json MEDIUMTEXT NOT NULL,
+ skill_confidence_ppm INT UNSIGNED NOT NULL, min_supporting_books INT UNSIGNED NOT NULL,
+ depth INT UNSIGNED NOT NULL, active TINYINT(1) NOT NULL DEFAULT 0,
+ created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+ INDEX idx_deputy_skill_active (active,skill_confidence_ppm,skill_id), INDEX idx_deputy_skill_claim (target_claim,active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS deputy_cross_book_discoveries (
+ discovery_id CHAR(128) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ book_a VARCHAR(255) NOT NULL, book_b VARCHAR(255) NOT NULL,
+ evidence_a CHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ evidence_b CHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ claim_a CHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ claim_b CHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ similarity_billionths BIGINT UNSIGNED NOT NULL, discovery_score_ppm INT UNSIGNED NOT NULL,
+ review_status VARCHAR(64) NOT NULL DEFAULT 'hypothesis_pending_approval',
+ created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+ INDEX idx_deputy_discovery_review (review_status,discovery_score_ppm,discovery_id),
+ INDEX idx_deputy_discovery_books (book_a,book_b)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS benchmark_runs (
  id CHAR(36) PRIMARY KEY, kind VARCHAR(32) NOT NULL, status VARCHAR(32) NOT NULL,
  requested_by VARCHAR(255) NOT NULL, started_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
@@ -1175,5 +1218,215 @@ impl Mysql {
                 dim:usize::try_from(dim).map_err(|_|"invalid vector dimension")?,model,version,exact_answer:exact==1});
         }
         Ok((book_digest,answer_digest,sources))
+    }
+}
+
+ // OPT-12.1: internal persistence only; no HTTP or execution path.
+use crate::deputy::CycleApproval;
+use crate::kernel::evidence::{
+    identity::EvidenceIdentity,
+    experience_distillation::{DistilledExperience,ExperienceVerdict},
+    skill_synthesis::{TeacherCalibration,DistilledSkill},
+    skill_composition::CrossBookDiscovery,
+};
+use std::collections::{BTreeMap,HashMap,HashSet};
+const DEPUTY_BATCH_MAX:usize=1024;
+const DEPUTY_LOAD_MAX:usize=4096;
+type TeacherCounts=(u64,u64,u64);
+fn deputy_reliability(s:u64,c:u64,u:u64)->u32 {
+    // Widen to avoid overflow across a long-lived history.
+    (1_000_000u128*(s as u128+1)/(s as u128+3*c as u128+u as u128+4)) as u32
+}
+fn deputy_field(s:&str,max:usize)->bool {
+    !s.is_empty() && s.trim()==s && s.chars().count()<=max && !s.chars().any(char::is_control)
+}
+fn deputy_ids(ids:&[EvidenceIdentity])->bool {
+    !ids.is_empty() && ids.len()<=DEPUTY_BATCH_MAX && ids.windows(2).all(|w|w[0].as_bytes()<w[1].as_bytes())
+}
+fn deputy_id_json(ids:&[EvidenceIdentity])->String {
+    format!("[{}]",ids.iter().map(|x|format!("\"{}\"",x.to_hex())).collect::<Vec<_>>().join(","))
+}
+fn deputy_parse_ids(s:&str)->Result<Vec<EvidenceIdentity>,String>{
+    // Canonical flat JSON only; do not recurse through untrusted nested JSON.
+    if s.len()>131*DEPUTY_BATCH_MAX+2 {return Err("stored ID list budget".into());}
+    let body=s.strip_prefix('[').and_then(|x|x.strip_suffix(']')).ok_or("invalid ID array")?;
+    let ids:Vec<_>=body.split(',').map(|x| {
+        let hex=x.strip_prefix('"').and_then(|x|x.strip_suffix('"')).ok_or("invalid ID item")?;
+        EvidenceIdentity::from_hex(hex)
+    }).collect::<Result<_,_>>()?;
+    if !deputy_ids(&ids)||deputy_id_json(&ids)!=s{return Err("noncanonical stored ID array".into());}
+    Ok(ids)
+}
+fn deputy_skill_valid(s:&DistilledSkill)->bool {
+    if !deputy_ids(&s.required_premises)||!deputy_ids(&s.supporting_experiences)||s.required_premises.contains(&s.target_claim)||
+        s.skill_confidence_ppm>1_000_000||s.min_supporting_books==0||s.min_supporting_books>1024||s.depth==0||s.depth>16{return false;}
+    let mut encoded=format!("{}:",s.required_premises.len());
+    for x in &s.required_premises {encoded.push_str(&x.to_hex());}
+    encoded.push_str(&format!("{}:",s.supporting_experiences.len()));
+    for x in &s.supporting_experiences {encoded.push_str(&x.to_hex());}
+    EvidenceIdentity::derive("distilled-skill-v1",&s.target_claim.to_hex(),&encoded)==s.skill_id
+}
+fn validate_distillation_batch<'a>(approval:&CycleApproval,experiences:&'a [DistilledExperience],skills:&[DistilledSkill],discoveries:&[CrossBookDiscovery])
+    ->Result<BTreeMap<(&'a str,&'a str),TeacherCounts>,String>{
+    if !approval.is_approved(){return Err("distillation persistence not approved".into());}
+    if experiences.len()>DEPUTY_BATCH_MAX||skills.len()>DEPUTY_BATCH_MAX||discoveries.len()>DEPUTY_BATCH_MAX{return Err("distillation batch budget".into());}
+    let mut counts=BTreeMap::new();let mut by_id=HashMap::new();let mut blocked=HashSet::new();
+    for e in experiences {
+        if !deputy_field(&e.teacher_model,191)||!deputy_field(&e.teacher_version,128)||!deputy_field(&e.trace_id,256)||
+            e.depth==0||e.depth>16||e.min_supporting_books>1024||e.root_evidence>1024||e.contested_ancestors>1024||
+            e.confidence_ppm>1_000_000||by_id.insert(e.experience_id,e).is_some(){return Err("invalid persisted experience".into());}
+        let c=counts.entry((e.teacher_model.as_str(),e.teacher_version.as_str())).or_insert((0,0,0));
+        match e.verdict {
+            ExperienceVerdict::Distilled=>{if e.contested_ancestors!=0||e.confidence_ppm==0||e.min_supporting_books==0||e.root_evidence==0{return Err("invalid distilled experience".into());} c.0+=1;}
+            ExperienceVerdict::QuarantinedContested=>{if e.confidence_ppm!=0{return Err("invalid quarantined score".into());}c.1+=1;blocked.insert(e.target_claim);}
+            ExperienceVerdict::RejectedUnsupported=>{if e.confidence_ppm!=0||e.contested_ancestors!=0{return Err("invalid unsupported score".into());}c.2+=1;blocked.insert(e.target_claim);}
+        }
+    }
+    let mut seen=HashSet::new();
+    for s in skills {
+        if !deputy_skill_valid(s)||!seen.insert(s.skill_id)||blocked.contains(&s.target_claim){return Err("invalid persisted skill".into());}
+        for id in &s.supporting_experiences {
+            let e=by_id.get(id).ok_or("skill requires same-batch experience")?;
+            if e.verdict!=ExperienceVerdict::Distilled||e.target_claim!=s.target_claim||s.skill_confidence_ppm>e.confidence_ppm||s.min_supporting_books>e.min_supporting_books||s.depth<e.depth{return Err("invalid skill support".into());}
+        }
+    }
+    seen.clear();
+    for r in discoveries {
+        if !deputy_field(&r.book_a,255)||!deputy_field(&r.book_b,255)||r.book_a.eq_ignore_ascii_case(&r.book_b)||
+            r.claim_a==r.claim_b||r.evidence_a.as_bytes()>=r.evidence_b.as_bytes()||r.similarity_billionths>1_000_000_000||
+            r.discovery_score_ppm as u64>r.similarity_billionths/1000||blocked.contains(&r.claim_a)||blocked.contains(&r.claim_b)||
+            !seen.insert(r.discovery_id)||r.discovery_id!=EvidenceIdentity::derive("cross-book-discovery-v1",&r.evidence_a.to_hex(),&r.evidence_b.to_hex()){
+            return Err("invalid persisted discovery".into());
+        }
+    }
+    Ok(counts)
+}
+impl Mysql {
+    /// Strict append-only batch. Duplicate primary keys fail the entire transaction.
+    /// Calibration rows are locked in canonical teacher order before updating.
+    pub(crate) fn persist_governed_distillation_batch(&self,approval:&CycleApproval,experiences:&[DistilledExperience],
+        skills:&[DistilledSkill],discoveries:&[CrossBookDiscovery])->Result<(),String>{
+        let counts=validate_distillation_batch(approval,experiences,skills,discoveries)?;
+        let mut conn=self.conn()?;
+        let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
+        for ((model,version),(s,c,u)) in counts {
+            tx.exec_drop("INSERT INTO deputy_teacher_calibrations (teacher_model,teacher_version,distilled_count,contested_count,unsupported_count,reliability_ppm) VALUES (?,?,0,0,0,250000) ON DUPLICATE KEY UPDATE reliability_ppm=reliability_ppm",(model,version)).map_err(|e|e.to_string())?;
+            let old:TeacherCounts=tx.exec_first("SELECT distilled_count,contested_count,unsupported_count FROM deputy_teacher_calibrations WHERE teacher_model=? AND teacher_version=? FOR UPDATE",(model,version)).map_err(|e|e.to_string())?.ok_or("missing calibration row")?;
+            let s=old.0.checked_add(s).ok_or("calibration count overflow")?;
+            let c=old.1.checked_add(c).ok_or("calibration count overflow")?;
+            let u=old.2.checked_add(u).ok_or("calibration count overflow")?;
+            tx.exec_drop("UPDATE deputy_teacher_calibrations SET distilled_count=?,contested_count=?,unsupported_count=?,reliability_ppm=? WHERE teacher_model=? AND teacher_version=?",(s,c,u,deputy_reliability(s,c,u),model,version)).map_err(|e|e.to_string())?;
+        }
+        for e in experiences {
+            // Positional Params avoids tuple arity limits.
+            let values:Vec<mysql::Value>=vec![e.experience_id.to_hex().into(),e.target_claim.to_hex().into(),e.derivation_digest.to_hex().into(),e.verdict.label().into(),e.confidence_ppm.into(),(e.depth as u64).into(),(e.min_supporting_books as u64).into(),(e.root_evidence as u64).into(),(e.contested_ancestors as u64).into(),e.teacher_model.clone().into(),e.teacher_version.clone().into(),e.trace_id.clone().into()];
+            tx.exec_drop("INSERT INTO deputy_distilled_experiences (experience_id,target_claim,derivation_digest,verdict,confidence_ppm,depth,min_supporting_books,root_evidence,contested_ancestors,teacher_model,teacher_version,trace_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",mysql::Params::Positional(values)).map_err(|e|e.to_string())?;
+        }
+        for s in skills {
+            tx.exec_drop("INSERT INTO deputy_distilled_skills (skill_id,target_claim,required_premises_json,supporting_experiences_json,skill_confidence_ppm,min_supporting_books,depth,active) VALUES (?,?,?,?,?,?,?,0)",
+                (s.skill_id.to_hex(),s.target_claim.to_hex(),deputy_id_json(&s.required_premises),deputy_id_json(&s.supporting_experiences),s.skill_confidence_ppm,s.min_supporting_books as u64,s.depth as u64)).map_err(|e|e.to_string())?;
+        }
+        for r in discoveries {
+            tx.exec_drop("INSERT INTO deputy_cross_book_discoveries (discovery_id,book_a,book_b,evidence_a,evidence_b,claim_a,claim_b,similarity_billionths,discovery_score_ppm,review_status) VALUES (?,?,?,?,?,?,?,?,?,'hypothesis_pending_approval')",
+                (r.discovery_id.to_hex(),&r.book_a,&r.book_b,r.evidence_a.to_hex(),r.evidence_b.to_hex(),r.claim_a.to_hex(),r.claim_b.to_hex(),r.similarity_billionths,r.discovery_score_ppm)).map_err(|e|e.to_string())?;
+        }
+        tx.commit().map_err(|e|e.to_string())
+    }
+    pub(crate) fn load_teacher_calibrations(&self)->Result<Vec<TeacherCalibration>,String>{
+        let rows:Vec<(String,String,u64,u64,u64,u32)>=self.conn()?.exec("SELECT teacher_model,teacher_version,distilled_count,contested_count,unsupported_count,reliability_ppm FROM deputy_teacher_calibrations ORDER BY reliability_ppm DESC,teacher_model,teacher_version LIMIT ?",((DEPUTY_LOAD_MAX+1) as u64,)).map_err(|e|e.to_string())?;
+        if rows.len()>DEPUTY_LOAD_MAX{return Err("calibration load budget".into());}
+        let mut out=Vec::new();
+        for (m,v,s,c,u,r) in rows {
+            if !deputy_field(&m,191)||!deputy_field(&v,128)||r!=deputy_reliability(s,c,u){return Err("invalid stored calibration".into());}
+            out.push(TeacherCalibration{teacher_model:m,teacher_version:v,distilled_count:usize::try_from(s).map_err(|_|"count overflow")?,contested_count:usize::try_from(c).map_err(|_|"count overflow")?,unsupported_count:usize::try_from(u).map_err(|_|"count overflow")?,reliability_ppm:r});
+        }
+        out.sort_unstable_by(|a,b|b.reliability_ppm.cmp(&a.reliability_ppm).then_with(||a.teacher_model.cmp(&b.teacher_model)).then_with(||a.teacher_version.cmp(&b.teacher_version)));
+        Ok(out)
+    }
+    pub(crate) fn load_governed_skills(&self,include_inactive:bool)->Result<Vec<DistilledSkill>,String>{
+        type SkillRow=(String,String,Option<String>,Option<String>,u32,u32,u32);
+        let rows:Vec<SkillRow>=self.conn()?.exec("SELECT skill_id,target_claim,CASE WHEN OCTET_LENGTH(required_premises_json)<=134146 THEN required_premises_json ELSE NULL END,CASE WHEN OCTET_LENGTH(supporting_experiences_json)<=134146 THEN supporting_experiences_json ELSE NULL END,skill_confidence_ppm,min_supporting_books,depth FROM deputy_distilled_skills WHERE (? OR active=1) ORDER BY skill_confidence_ppm DESC,skill_id LIMIT ?",(include_inactive,(DEPUTY_LOAD_MAX+1) as u64)).map_err(|e|e.to_string())?;
+        if rows.len()>DEPUTY_LOAD_MAX{return Err("skill load budget".into());}
+        let mut out=Vec::new();
+        for (id,target,p,e,c,b,d) in rows {
+            let s=DistilledSkill{skill_id:EvidenceIdentity::from_hex(&id)?,target_claim:EvidenceIdentity::from_hex(&target)?,required_premises:deputy_parse_ids(&p.ok_or("premise byte budget")?)?,supporting_experiences:deputy_parse_ids(&e.ok_or("experience byte budget")?)?,skill_confidence_ppm:c,min_supporting_books:b as usize,depth:d as usize};
+            if !deputy_skill_valid(&s){return Err("invalid stored skill".into());}
+            out.push(s);
+        }
+        Ok(out)
+    }
+}
+#[cfg(test)]
+mod opt12_1_tests {
+    use super::*;
+    use crate::kernel::evidence::skill_synthesis::{tests::fixture,synthesize_governed_skills};
+    fn approval(ok:bool)->CycleApproval{CycleApproval{teacher_authorized:ok,kb_evidence_verified:ok,validation_approved:ok,experiment_approved:ok}}
+    #[test]
+    fn opt12_1_persistence_validation(){
+        let (mut e,p)=fixture(1,ExperienceVerdict::Distilled);
+        let (_,skills)=synthesize_governed_skills(std::slice::from_ref(&e),&[p]).unwrap();
+        assert!(validate_distillation_batch(&approval(false),std::slice::from_ref(&e),&skills,&[]).is_err());
+        assert!(validate_distillation_batch(&approval(true),std::slice::from_ref(&e),&skills,&[]).is_ok());
+        e.confidence_ppm=1_000_001;
+        assert!(validate_distillation_batch(&approval(true),&[e],&skills,&[]).is_err());
+        assert_eq!(deputy_reliability(1,1,0),250000);
+        assert_eq!(deputy_reliability(2,1,0),333333);
+        assert!(deputy_parse_ids("[[]]").is_err());
+    }
+    struct Cleanup<'a>{db:&'a Mysql,model:String,experiences:Vec<String>,skills:Vec<String>,discoveries:Vec<String>}
+    impl Cleanup<'_>{
+        fn clean(&self)->Result<(),String>{
+            let mut c=self.db.conn()?;
+            let mut tx=c.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
+            for id in &self.skills{tx.exec_drop("DELETE FROM deputy_distilled_skills WHERE skill_id=?",(id,)).map_err(|e|e.to_string())?;}
+            for id in &self.discoveries{tx.exec_drop("DELETE FROM deputy_cross_book_discoveries WHERE discovery_id=?",(id,)).map_err(|e|e.to_string())?;}
+            for id in &self.experiences{tx.exec_drop("DELETE FROM deputy_distilled_experiences WHERE experience_id=?",(id,)).map_err(|e|e.to_string())?;}
+            tx.exec_drop("DELETE FROM deputy_teacher_calibrations WHERE teacher_model=? AND teacher_version='1'",(&self.model,)).map_err(|e|e.to_string())?;
+            tx.commit().map_err(|e|e.to_string())
+        }
+    }
+    impl Drop for Cleanup<'_>{fn drop(&mut self){if let Err(e)=self.clean(){eprintln!("OPT-12.1 cleanup failed for {}: {}",self.model,e);}}}
+    #[test]
+    #[ignore = "Requires live MySQL and temporary database writes; run alone"]
+    fn opt12_1_live_mysql_distillation_persistence(){
+        let db=Mysql::new().unwrap();db.init_schema().unwrap();
+        let model=format!("opt12-test-{}",simple_uuid());
+        let id=|s:&str|EvidenceIdentity::derive("opt12-test",&model,s);
+        let make=|n:usize,v:ExperienceVerdict|{
+            let (mut e,_)=fixture(n,v);
+            e.teacher_model=model.clone();e.experience_id=id(&format!("experience{}",n));e.target_claim=id(&format!("claim{}",n));
+            let premise=id(&format!("premise{}",n));
+            e.derivation_digest=EvidenceIdentity::derive("typed-derivation-v1",&e.target_claim.to_hex(),&premise.to_hex());
+            if v==ExperienceVerdict::QuarantinedContested{e.contested_ancestors=1;}
+            let mapping=(e.experience_id,vec![premise]);(e,mapping)
+        };
+        let (a,p)=make(1,ExperienceVerdict::Distilled);
+        let (b,q)=make(3,ExperienceVerdict::QuarantinedContested);
+        let (c,_)=make(2,ExperienceVerdict::Distilled);
+        let first=vec![a,b];
+        let (_,skills)=synthesize_governed_skills(&first,&[p,q]).unwrap();
+        let (mut ea,mut eb)=(id("ea"),id("eb"));if ea.as_bytes()>eb.as_bytes(){std::mem::swap(&mut ea,&mut eb);}
+        let discovery=CrossBookDiscovery{discovery_id:EvidenceIdentity::derive("cross-book-discovery-v1",&ea.to_hex(),&eb.to_hex()),book_a:format!("{}-a",model),book_b:format!("{}-b",model),evidence_a:ea,evidence_b:eb,claim_a:first[0].target_claim,claim_b:c.target_claim,similarity_billionths:1_000_000_000,discovery_score_ppm:500000};
+        let guard=Cleanup{db:&db,model:model.clone(),experiences:first.iter().map(|e|e.experience_id.to_hex()).chain(std::iter::once(c.experience_id.to_hex())).collect(),skills:skills.iter().map(|s|s.skill_id.to_hex()).collect(),discoveries:vec![discovery.discovery_id.to_hex()]};
+        db.persist_governed_distillation_batch(&approval(true),&first,&skills,std::slice::from_ref(&discovery)).unwrap();
+        let read=||db.load_teacher_calibrations().unwrap().into_iter().find(|r|r.teacher_model==model).unwrap();
+        assert_eq!((read().distilled_count,read().contested_count,read().reliability_ppm),(1,1,250000));
+        db.persist_governed_distillation_batch(&approval(true),std::slice::from_ref(&c),&[],&[]).unwrap();
+        assert_eq!((read().distilled_count,read().contested_count,read().reliability_ppm),(2,1,333333));
+        assert!(db.persist_governed_distillation_batch(&approval(true),std::slice::from_ref(&c),&[],&[]).is_err());
+        assert_eq!(read().distilled_count,2);
+        assert_eq!(db.load_governed_skills(true).unwrap().into_iter().find(|s|s.skill_id==skills[0].skill_id).unwrap(),skills[0]);
+        assert!(!db.load_governed_skills(false).unwrap().iter().any(|s|s.skill_id==skills[0].skill_id));
+        let status:Option<String>=db.conn().unwrap().exec_first("SELECT review_status FROM deputy_cross_book_discoveries WHERE discovery_id=?",(discovery.discovery_id.to_hex(),)).unwrap();
+        assert_eq!(status.as_deref(),Some("hypothesis_pending_approval"));
+        let verdict:Option<String>=db.conn().unwrap().exec_first("SELECT verdict FROM deputy_distilled_experiences WHERE experience_id=?",(first[1].experience_id.to_hex(),)).unwrap();
+        assert_eq!(verdict.as_deref(),Some("quarantined_contested"));
+        guard.clean().unwrap();
+        let mut conn=db.conn().unwrap();
+        for (table,column,ids) in [("deputy_distilled_experiences","experience_id",&guard.experiences),("deputy_distilled_skills","skill_id",&guard.skills),("deputy_cross_book_discoveries","discovery_id",&guard.discoveries)]{
+            for id in ids{let n:Option<u64>=conn.exec_first(format!("SELECT COUNT(*) FROM {} WHERE {}=?",table,column),(id,)).unwrap();assert_eq!(n,Some(0));}
+        }
+        let n:Option<u64>=conn.exec_first("SELECT COUNT(*) FROM deputy_teacher_calibrations WHERE teacher_model=?",(&model,)).unwrap();assert_eq!(n,Some(0));
+        println!("[PASS] OPT-12.1 cumulative calibration, duplicate rollback, inactive skill, pending discovery; [CLEANUP PASS] four tables");
     }
 }
