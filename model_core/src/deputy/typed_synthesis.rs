@@ -49,7 +49,13 @@ pub(crate) fn run_typed_synthesis_cycle(db:&crate::mysql::Mysql,approval:&CycleA
     let graph=if selections.len()==1 && threshold_ppm==typed_synthesis::DEFAULT_THRESHOLD_PPM {
         synthesize_kb_claim(db,approval,selections[0].0,selections[0].1)?
     } else { synthesize_kb_multi_claim(db,approval,selections,threshold_ppm,&[])? };
-    typed_synthesis_report_json(&graph)
+    let mut out=typed_synthesis_report_json(&graph)?;
+    out.pop();
+    out.push_str(",\"persisted_skill_library\":");
+    out.push_str(&persisted_governed_skill_library_json(db)?);
+    out.push('}');
+    if out.len()>256*1024{return Err("typed report byte budget");}
+    Ok(out)
 }
 
 /// Only fixed keys, numeric counts, enum literals and hexadecimal identities.
@@ -153,10 +159,12 @@ fn teacher_report_contract() {
 pub(crate) fn governed_skill_library_json(experiences:&[crate::kernel::evidence::experience_distillation::DistilledExperience],
     trace_premises:&[(crate::kernel::evidence::identity::EvidenceIdentity,Vec<crate::kernel::evidence::identity::EvidenceIdentity>)])
     ->Result<String,&'static str> {
+    let (calibrations,skills)=crate::kernel::evidence::skill_synthesis::synthesize_governed_skills(experiences,trace_premises)?;
+    serialize_skill_library(&calibrations,&skills)
+}
+fn serialize_skill_library(calibrations:&[crate::kernel::evidence::skill_synthesis::TeacherCalibration],skills:&[crate::kernel::evidence::skill_synthesis::DistilledSkill])->Result<String,&'static str>{
     use std::fmt::Write;
-    use crate::kernel::evidence::skill_synthesis::synthesize_governed_skills;
     const MAX_JSON:usize=256*1024;
-    let (calibrations,skills)=synthesize_governed_skills(experiences,trace_premises)?;
     let mut out=String::from(r#"{"ok":true,"automatic_learning":false,"skill_execution":false,"teacher_calibrations":["#);
     for (i,c) in calibrations.iter().enumerate() {
         if i!=0 {out.push(',');}
@@ -234,4 +242,20 @@ fn discovery_capability_json_contract(){
     let j=crate::json::Json::parse(&out).unwrap();
     assert_eq!(j.get_bool("automatic_learning"),Some(false));assert_eq!(j.get_bool("skill_execution"),Some(false));
     assert!(j.get("capabilities").is_some()&&j.get("discoveries").is_some());
+}
+
+pub(crate) fn persisted_governed_skill_library_json(db:&crate::mysql::Mysql)->Result<String,&'static str>{
+    use std::fmt::Write;
+    let calibrations=db.load_teacher_calibrations().map_err(|_|"calibration load failed")?;
+    let skills=db.load_governed_skills(true).map_err(|_|"skill load failed")?;
+    let states=db.load_skill_lifecycle().map_err(|_|"lifecycle load failed")?;
+    let mut out=serialize_skill_library(&calibrations,&skills)?;
+    out.pop();out.push_str(",\"lifecycle\":[");
+    for (i,s) in states.iter().enumerate(){
+        if i!=0{out.push(',');}
+        let books=s.source_books.iter().map(|b|crate::json::json_string(b)).collect::<Vec<_>>().join(",");
+        write!(&mut out,r#"{{"skill_id":"{}","lifecycle_state":{},"source_books":[{}],"runtime_success_count":{},"runtime_failure_count":{}}}"#,s.skill_id,crate::json::json_string(&s.lifecycle_state),books,s.runtime_success_count,s.runtime_failure_count).map_err(|_|"lifecycle report serialization")?;
+        if out.len()>256*1024-2{return Err("persisted skill report byte budget");}
+    }
+    out.push_str("]}");Ok(out)
 }
