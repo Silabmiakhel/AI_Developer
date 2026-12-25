@@ -13,7 +13,7 @@ pub(super) struct TelemetrySnapshot {
     pub leaf_hits:u64,pub stack_hits:u64,pub dense_resumes:u64,
     pub sparse_fallbacks:u64,pub budget_denials:u64,
 }
-fn increment(c:&AtomicU64){let _=c.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|v|Some(v.saturating_add(1)));}
+fn increment(c:&AtomicU64){let _=c.try_update(Ordering::Relaxed,Ordering::Relaxed,|v|Some(v.saturating_add(1)));}
 impl ExecutionTelemetry {
     // Individual counters are atomic; the combined read is not a transactional snapshot.
     pub(super) fn snapshot(&self)->TelemetrySnapshot{
