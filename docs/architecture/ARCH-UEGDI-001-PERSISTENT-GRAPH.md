@@ -181,3 +181,37 @@ FN-057 native graph logical payload, vector capacity bytes and hash slot proxy (
 
 ### OPT-06.D–G — TEST-UEGDI-041 validation
 Revision c03930f: Windows GNU all-target check 19.21s exit 0; release compile 18.35s; 77 passed, 0 failed, 10 ignored, 27 filtered, 0.64s, exit 0. FN-061–063 validated within experimental reservation scope. Console line 390 garbled; no separate named success claim for missing lines. Not a hard RSS cap, exhaustive concurrency proof or production publication. H overhead benchmark next.
+
+### OPT-06.H.1 — BENCH-UEGDI-042 partial report
+User release compile 12.67s; benchmark 1 passed, 0 failed, 114 filtered, 5.24s, exit 0. 28/30 CSV rows received; 16-thread deny pair missing. Code schedules 37.2M measured attempts plus warmups. Batch P50 lower median (index 4 of 10), P95 maximum (index 9). Raw received rows: threads,scenario,engine,attempts,p50_ns,p95_ns,accepted_total,denied_total.
+```csv
+1,accept,atomic,20000,415300,475000,200000,0
+1,accept,mutex,20000,687000,787100,200000,0
+1,deny,atomic,20000,167900,221300,0,200000
+1,deny,mutex,20000,289500,356600,0,200000
+1,mixed,atomic,20000,405500,588800,200000,0
+1,mixed,mutex,20000,768000,1087800,200000,0
+2,accept,atomic,40000,3703600,6079900,400000,0
+2,accept,mutex,40000,5334100,33114000,400000,0
+2,deny,atomic,40000,1312900,2219100,0,400000
+2,deny,mutex,40000,2066900,2965600,0,400000
+2,mixed,atomic,40000,2037700,2930200,237751,162249
+2,mixed,mutex,40000,4117500,4893900,254256,145744
+4,accept,atomic,80000,9265700,11588700,800000,0
+4,accept,mutex,80000,16229400,17101900,800000,0
+4,deny,atomic,80000,4126000,5110700,0,800000
+4,deny,mutex,80000,6273800,6761300,0,800000
+4,mixed,atomic,80000,4411600,5068800,268537,531463
+4,mixed,mutex,80000,9423200,10208800,276704,523296
+8,accept,atomic,160000,22386000,25898400,1600000,0
+8,accept,mutex,160000,33612000,34444500,1600000,0
+8,deny,atomic,160000,14789200,17003600,0,1600000
+8,deny,mutex,160000,12987100,13654100,0,1600000
+8,mixed,atomic,160000,12708800,15008400,386428,1213572
+8,mixed,mutex,160000,17044600,17337000,297583,1302417
+16,accept,atomic,320000,38946100,53775900,3200000,0
+16,accept,mutex,320000,67888300,708528000,3200000,0
+16,mixed,atomic,320000,23177800,29947900,797980,2402020
+16,mixed,mutex,320000,31659900,36104000,386834,2813166
+```
+Atomic lower P50 in 13/14 available pairs; 8-thread deny regression 13.88% relative to mutex. Cause not isolated. Mixed acceptance counts differ, so not equal successful work. One run, batch timings include barrier/scheduling, not individual latency. No generation overhead measured yet. H remains open; recover missing pair or record separate complete rerun.
