@@ -3,6 +3,10 @@ use super::{identity::EvidenceIdentity,live_snapshot::{MAX_NODES,MAX_EDGES}};
 use std::collections::{HashSet,VecDeque};
 
 pub(crate) const MAX_SOURCES: usize = 1024;
+pub(crate) const MAX_REASONING_DEPTH: usize = 16;
+// Fixed analysis universe: exact deduplication even in diamond DAGs.
+const MAX_REASONING_CLAIMS: usize = MAX_SOURCES;
+const REASONING_WORDS: usize = MAX_SOURCES / 64;
 pub(crate) const MAX_DIM: usize = 4096;
 pub(crate) const RELATED_K: usize = 8;
 pub(crate) const DEFAULT_THRESHOLD_PPM: u32 = 900_000;
@@ -136,7 +140,7 @@ impl TypedGraph {
                 let pair=(self.nodes[e.from].kind,self.nodes[e.to].kind);
                 match e.kind {
                     Relation::DerivedFrom => {
-                        if !matches!(pair,(Kind::Chunk,Kind::Book)|(Kind::Evidence,Kind::Chunk)|(Kind::Claim,Kind::Evidence)) {
+                        if !matches!(pair,(Kind::Chunk,Kind::Book)|(Kind::Evidence,Kind::Chunk)|(Kind::Claim,Kind::Evidence)|(Kind::Claim,Kind::Claim)) {
                             return Err("invalid dependency types");
                         }
                         if matches!(pair.0,Kind::Chunk|Kind::Evidence) {
@@ -161,7 +165,8 @@ impl TypedGraph {
         if self.nodes.iter().enumerate().any(|(i,n)|matches!(n.kind,Kind::Chunk|Kind::Evidence) && !provenance[i]) {
             return Err("missing provenance parent");
         }
-        check_dag(&outgoing,degree)
+        check_dag(&outgoing,degree)?;
+        self.reasoning_order().map(|_| ())
     }
 }
 fn check_dag(outgoing: &[Vec<usize>],mut degree: Vec<usize>) -> Result<(), &'static str> {
@@ -560,5 +565,223 @@ mod multi_tests {
         let evidence:Vec<_>=g.nodes.iter().filter(|n|n.kind==Kind::Evidence).map(|n|n.id).collect();
         let e=ApprovedContradiction{from:evidence[0],to:evidence[1],approved:true};
         assert_eq!(synthesize_multi_book_with_threshold(input(),900000,&[e]).unwrap().summary().contradicts,1);
+    }
+}
+
+/** One explicitly supplied claim step, not a generated inference or proof. */
+#[derive(Debug,PartialEq,Eq)]
+pub(crate) struct ReasoningStep {
+    pub claim_id: EvidenceIdentity,
+    pub premises: Vec<EvidenceIdentity>,
+    pub supporting_books: usize,
+    pub supporting_evidence: usize,
+    pub status: ClaimStatus,
+}
+#[derive(Debug,PartialEq,Eq)]
+pub(crate) struct ReasoningChain {
+    pub step: ReasoningStep,
+    pub depth: usize,
+    pub min_supporting_books: usize,
+    pub root_evidence: usize,
+    pub contested_ancestors: usize,
+    pub status: ClaimStatus,
+}
+
+type ReasoningBits = [u64; REASONING_WORDS];
+fn reasoning_mark(bits:&mut ReasoningBits,i:usize) { bits[i/64] |= 1u64 << (i%64); }
+fn reasoning_union(a:&mut ReasoningBits,b:&ReasoningBits) {
+    for (x,y) in a.iter_mut().zip(b) { *x |= *y; }
+}
+fn reasoning_count(bits:&ReasoningBits)->usize {
+    bits.iter().map(|x|x.count_ones() as usize).sum()
+}
+
+struct ReasoningOrder {
+    claims: Vec<usize>,
+    index: Vec<Option<usize>>,
+    premises: Vec<Vec<usize>>,
+    order: Vec<usize>,
+    depth: Vec<usize>,
+}
+
+impl TypedGraph {
+    // Called only after edge types, indices and uniqueness have been checked.
+    // Reverse DerivedFrom (dependent -> premise) for premise-first Kahn order.
+    fn reasoning_order(&self)->Result<ReasoningOrder,&'static str> {
+        let claims:Vec<_>=self.nodes.iter().enumerate().filter_map(|(i,n)|(n.kind==Kind::Claim).then_some(i)).collect();
+        let mut index=vec![None;self.nodes.len()];
+        for (r,&i) in claims.iter().enumerate() { index[i]=Some(r); }
+        let mut premises=vec![Vec::new();claims.len()];
+        let mut children=vec![Vec::new();claims.len()];
+        let mut degree=vec![0usize;claims.len()];
+        for e in &self.computational {
+            if let (Some(a),Some(b))=(index[e.from],index[e.to]) {
+                premises[a].push(b);
+                children[b].push(a);
+                degree[a]+=1;
+            }
+        }
+        let mut queue:VecDeque<_>=degree.iter().enumerate().filter_map(|(i,d)|(*d==0).then_some(i)).collect();
+        let mut order=Vec::with_capacity(claims.len());
+        let mut depth=vec![0usize;claims.len()];
+        while let Some(i)=queue.pop_front() {
+            order.push(i);
+            for &j in &children[i] {
+                depth[j]=depth[j].max(depth[i]+1);
+                if depth[j]>MAX_REASONING_DEPTH { return Err("reasoning depth exceeded"); }
+                degree[j]-=1;
+                if degree[j]==0 { queue.push_back(j); }
+            }
+        }
+        if order.len()!=claims.len() { return Err("reasoning cycle"); }
+        Ok(ReasoningOrder{claims,index,premises,order,depth})
+    }
+
+    /// Exact distinct evidence and contested-ancestor counts within a fixed
+    /// 1024-evidence / 1024-claim universe. Fixed 16-word unions per dependency:
+    /// O(V+E) time and scratch under these explicit bounds. No path enumeration.
+    /// A base claim has depth zero. Root evidence includes all direct supporting
+    /// evidence reachable through the claim and its premises, counted once.
+    /// Book counts measure distinct Book identities, not epistemic independence.
+    pub(crate) fn analyze_reasoning_chains(&self)->Result<Vec<ReasoningChain>,&'static str> {
+        self.validate()?;
+        let r=self.reasoning_order()?;
+        if r.claims.len()>MAX_REASONING_CLAIMS { return Err("reasoning claim budget"); }
+        let mut evidence_index=vec![None;self.nodes.len()];
+        let mut count=0;
+        for (i,n) in self.nodes.iter().enumerate() {
+            if n.kind==Kind::Evidence {
+                if count>=MAX_SOURCES { return Err("reasoning evidence budget"); }
+                evidence_index[i]=Some(count); count+=1;
+            }
+        }
+        let local=self.analyze_claims();
+        let n=r.claims.len();
+        let mut roots=vec![[0u64;REASONING_WORDS];n];
+        let mut conflicts=vec![[0u64;REASONING_WORDS];n];
+        let mut missing=vec![false;n];
+        let mut min_books:Vec<_>=local.iter().map(|x|x.supporting_books).collect();
+        // Supports must have a matching computational provenance edge to
+        // contribute to a reasoning step. Reject mismatched attestations.
+        let dependencies:HashSet<_>=self.computational.iter().map(|e|(e.from,e.to)).collect();
+        for e in &self.semantic {
+            if e.kind==Relation::Supports {
+                if !dependencies.contains(&(e.to,e.from)) { return Err("support missing dependency"); }
+                reasoning_mark(&mut roots[r.index[e.to].unwrap()],evidence_index[e.from].unwrap());
+            }
+        }
+        let mut reports=Vec::with_capacity(n);
+        for &i in &r.order {
+            let x=&local[i];
+            let own_conflict=x.direct_contradictions!=0 || x.evidence_contradictions!=0;
+            let own_status=if own_conflict { ClaimStatus::Contested } else { x.status };
+            missing[i]=x.supporting_evidence==0;
+            for &p in &r.premises[i] {
+                let inherited_roots=roots[p];
+                let inherited_conflicts=conflicts[p];
+                reasoning_union(&mut roots[i],&inherited_roots);
+                reasoning_union(&mut conflicts[i],&inherited_conflicts);
+                missing[i]=missing[i] || missing[p];
+                min_books[i]=min_books[i].min(min_books[p]);
+            }
+            // Count strictly ancestral locally contested claims, once each.
+            let contested_ancestors=reasoning_count(&conflicts[i]);
+            if own_conflict { reasoning_mark(&mut conflicts[i],i); }
+            let status=if own_conflict || contested_ancestors>0 { ClaimStatus::Contested }
+                else if missing[i] { ClaimStatus::Unsupported } else { ClaimStatus::Uncontested };
+            reports.push(ReasoningChain{
+                step:ReasoningStep{claim_id:x.claim_id,premises:r.premises[i].iter().map(|&p|self.nodes[r.claims[p]].id).collect(),
+                    supporting_books:x.supporting_books,supporting_evidence:x.supporting_evidence,status:own_status},
+                depth:r.depth[i],min_supporting_books:min_books[i],root_evidence:reasoning_count(&roots[i]),
+                contested_ancestors,status,
+            });
+        }
+        Ok(reports)
+    }
+}
+
+#[cfg(test)]
+mod reasoning_tests {
+    use super::*;
+    fn add(g:&mut TypedGraph,kind:Kind)->usize {
+        g.node(EvidenceIdentity::derive("reasoning-test","node",&g.nodes.len().to_string()),kind).unwrap()
+    }
+    fn step(g:&mut TypedGraph,book:usize,parents:&[usize])->usize {
+        let chunk=add(g,Kind::Chunk);
+        let ev=add(g,Kind::Evidence);
+        let claim=add(g,Kind::Claim);
+        g.edge(chunk,book,Relation::DerivedFrom).unwrap();
+        g.edge(ev,chunk,Relation::DerivedFrom).unwrap();
+        g.edge(claim,ev,Relation::DerivedFrom).unwrap();
+        g.edge(ev,claim,Relation::Supports).unwrap();
+        for &p in parents { g.edge(claim,p,Relation::DerivedFrom).unwrap(); }
+        claim
+    }
+    fn empty()->TypedGraph { TypedGraph{nodes:vec![],computational:vec![],semantic:vec![]} }
+    #[test]
+    fn reasoning_three_levels() {
+        let mut g=empty();
+        let book=add(&mut g,Kind::Book);
+        let a=step(&mut g,book,&[]);
+        let b=step(&mut g,book,&[a]);
+        let c=step(&mut g,book,&[b]);
+        let r=g.analyze_reasoning_chains().unwrap();
+        assert_eq!(r.iter().map(|x|x.depth).collect::<Vec<_>>(),vec![0,1,2]);
+        assert_eq!(r[2].step.claim_id,g.nodes[c].id);
+        assert_eq!(r[2].root_evidence,3);
+        assert_eq!(r[2].min_supporting_books,1);
+        assert!(r.iter().all(|x|x.status==ClaimStatus::Uncontested));
+    }
+    #[test]
+    fn reasoning_weakest_link_diamond() {
+        let mut g=empty();
+        let book=add(&mut g,Kind::Book);
+        let a=step(&mut g,book,&[]);
+        let b=step(&mut g,book,&[a]);
+        let c=step(&mut g,book,&[a]);
+        let d=step(&mut g,book,&[b,c]);
+        let other=step(&mut g,book,&[]);
+        g.edge(a,other,Relation::Contradicts).unwrap();
+        let r=g.analyze_reasoning_chains().unwrap();
+        let last=r.iter().find(|x|x.step.claim_id==g.nodes[d].id).unwrap();
+        assert_eq!(last.status,ClaimStatus::Contested);
+        assert_eq!(last.contested_ancestors,1);
+        assert_eq!(last.root_evidence,4);
+        assert_eq!(last.depth,2);
+    }
+    #[test]
+    fn reasoning_cycle_rejected() {
+        let mut g=empty();
+        let book=add(&mut g,Kind::Book);
+        let a=step(&mut g,book,&[]);
+        let b=step(&mut g,book,&[a]);
+        g.edge(a,b,Relation::DerivedFrom).unwrap();
+        assert!(g.validate().is_err());
+        assert!(g.analyze_reasoning_chains().is_err());
+    }
+    #[test]
+    fn reasoning_depth_boundary() {
+        let mut g=empty();
+        let book=add(&mut g,Kind::Book);
+        let mut a=step(&mut g,book,&[]);
+        for _ in 0..MAX_REASONING_DEPTH { a=step(&mut g,book,&[a]); }
+        assert_eq!(g.analyze_reasoning_chains().unwrap().last().unwrap().depth,16);
+        step(&mut g,book,&[a]);
+        assert_eq!(g.validate(),Err("reasoning depth exceeded"));
+    }
+    #[test]
+    fn reasoning_missing_support_and_semantic_isolation() {
+        let mut g=empty();
+        let book=add(&mut g,Kind::Book);
+        let a=add(&mut g,Kind::Claim);
+        let b=step(&mut g,book,&[a]);
+        let r=g.analyze_reasoning_chains().unwrap();
+        assert_eq!(r[1].status,ClaimStatus::Unsupported);
+        assert_eq!(r[1].min_supporting_books,0);
+        g.edge(a,b,Relation::Contradicts).unwrap();
+        assert_eq!(g.analyze_reasoning_chains().unwrap()[1].status,ClaimStatus::Contested);
+        let e=*g.semantic.last().unwrap();
+        g.computational.push(e);
+        assert!(g.validate().is_err());
     }
 }
