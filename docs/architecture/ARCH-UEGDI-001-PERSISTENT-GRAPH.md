@@ -552,3 +552,7 @@ OPT-16 paused. Exact multilingual greeting allowlist returns a static non-factua
 
 ### Chat repair phase 2A — extraction and chunk quality baseline
 PDF page extraction errors now propagate; PDFs without meaningful text fail instead of being silently indexed. A deterministic minimum-content heuristic rejects isolated glyphs at chunk creation and retrieval (including old indexed chunks). It can reject legitimate very short fragments and does not establish semantic relevance. Page count is persisted on successful indexing. No automatic reversal of Arabic-script text, OCR, embedding model change, or destructive bulk reindex is introduced. RTL reading order, chapter mapping, semantic retrieval and end-to-end acceptance remain pending. Unit test added; build and live validation pending. No new dependencies.
+
+
+### FIX-2B.1 — bounded multilingual chunk construction
+Preserve heading text as evidence, recognize Arabic question punctuation, split long units at word boundaries where possible, prevent overlap starting inside words, and separate section metadata. Added regression for long mixed Persian/English text. No PDF visual-order correction or embedding migration is claimed; those remain pending. Build and local acceptance pending.

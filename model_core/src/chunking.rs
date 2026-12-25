@@ -89,7 +89,7 @@ fn page_units(page_text: &str, chunk_size: usize, page: u32, headings: &[Heading
             } else {
                 active_heading = Some(title.clone());
             }
-            continue;
+            // Retain heading text as searchable evidence, not just metadata.
         }
         let meta = (active_chapter.clone(), active_heading.clone());
         if p.chars().count() <= chunk_size {
@@ -102,7 +102,7 @@ fn page_units(page_text: &str, chunk_size: usize, page: u32, headings: &[Heading
             let mut sentence = String::new();
             for ch in p.chars() {
                 sentence.push(ch);
-                if matches!(ch, '.' | '!' | '?' | '؛' | '。')
+                if matches!(ch, '.' | '!' | '?' | '؟' | '؛' | '。')
                     && sentence.chars().count() >= 40
                 {
                     units.push(Unit {
@@ -167,7 +167,26 @@ pub fn build_chunks(doc: &ExtractedDoc, chunk_size: usize, chunk_overlap: usize)
     let mut index = 0i32;
 
     for page in &doc.pages {
-        let units = page_units(&page.text, chunk_size, page.number, &doc.headings);
+        let raw_units = page_units(&page.text, chunk_size, page.number, &doc.headings);
+        let mut units = Vec::new();
+        for unit in raw_units {
+            // Bound long unpunctuated paragraphs while preferring word boundaries.
+            let mut part = String::new();
+            let limit = chunk_size - chunk_overlap;
+            for word in unit.text.split_whitespace() {
+                if !part.is_empty() && part.chars().count() + 1 + word.chars().count() > limit {
+                    units.push(Unit { text: std::mem::take(&mut part), chapter: unit.chapter.clone(), heading: unit.heading.clone() });
+                }
+                for ch in word.chars() {
+                    if part.chars().count() >= limit {
+                        units.push(Unit { text: std::mem::take(&mut part), chapter: unit.chapter.clone(), heading: unit.heading.clone() });
+                    }
+                    part.push(ch);
+                }
+                if part.chars().count() < limit { part.push(' '); }
+            }
+            if !part.trim().is_empty() { units.push(Unit { text: part.trim().to_string(), chapter: unit.chapter, heading: unit.heading }); }
+        }
         let mut buf = String::new();
         let mut cur_chapter: Option<String> = None;
         let mut cur_heading: Option<String> = None;
@@ -192,9 +211,10 @@ pub fn build_chunks(doc: &ExtractedDoc, chunk_size: usize, chunk_overlap: usize)
                     cur_heading = None;
                 }
             }
-            if cur_heading.is_none() {
-                cur_heading = unit.heading.clone();
+            if !buf.trim().is_empty() && cur_heading != unit.heading {
+                push_chunk(&mut chunks, &mut index, page.number as i32, std::mem::take(&mut buf), cur_chapter.clone(), cur_heading.clone());
             }
+            cur_heading = unit.heading.clone();
             if !buf.is_empty() && buf.chars().count() + 1 + unit.text.chars().count() > chunk_size {
                 // Size limit: flush and carry the overlap tail forward.
                 push_chunk(
@@ -207,7 +227,10 @@ pub fn build_chunks(doc: &ExtractedDoc, chunk_size: usize, chunk_overlap: usize)
                 );
                 let chars: Vec<char> = buf.chars().collect();
                 let start = chars.len().saturating_sub(chunk_overlap);
-                buf = chars[start..].iter().collect();
+                buf = chars[start..].iter().collect::<String>().trim().to_string();
+                if start > 0 && !chars[start-1].is_whitespace() {
+                    buf = buf.split_once(char::is_whitespace).map(|(_, tail)| tail.to_string()).unwrap_or_default();
+                }
                 if !buf.is_empty() {
                     buf.push(' ');
                 }
@@ -252,4 +275,14 @@ mod tests {
 fn fix04_meaningful_text_contract() {
     for text in [".", "و", "; = ", "د د د د د د د د"] { assert!(!meaningful_text(text)); }
     for text in ["int variable = 42;", "متحول یک محل حافظه است", "A variable stores a value"] { assert!(meaningful_text(text)); }
+}
+
+#[test]
+fn fix2b_long_multilingual_chunks_are_bounded() {
+    let text = "متحول یک محل حافظه است و variable stores a value ".repeat(100);
+    let doc = ExtractedDoc { pages: vec![crate::document::ExtractedPage { number: 1, text }], headings: vec![], total_pages: 1 };
+    let chunks = build_chunks(&doc, 120, 20);
+    assert!(chunks.len() > 10);
+    assert!(chunks.iter().all(|c| c.text.chars().count() <= 120));
+    assert!(chunks.iter().any(|c| c.text.contains("متحول")));
 }
