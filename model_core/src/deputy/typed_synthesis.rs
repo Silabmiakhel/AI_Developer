@@ -257,5 +257,16 @@ pub(crate) fn persisted_governed_skill_library_json(db:&crate::mysql::Mysql)->Re
         write!(&mut out,r#"{{"skill_id":"{}","lifecycle_state":{},"source_books":[{}],"runtime_success_count":{},"runtime_failure_count":{}}}"#,s.skill_id,crate::json::json_string(&s.lifecycle_state),books,s.runtime_success_count,s.runtime_failure_count).map_err(|_|"lifecycle report serialization")?;
         if out.len()>256*1024-2{return Err("persisted skill report byte budget");}
     }
-    out.push_str("]}");Ok(out)
+    out.push_str("],\"audit_events\":[");
+    let events=db.load_recent_skill_audit().map_err(|_|"audit load failed")?;
+    let mut emitted=0usize;
+    for (id,skill,kind,old,new,old_score,new_score,reason,created) in &events{
+        let q=crate::json::json_string;
+        let row=format!(r#"{{"event_id":"{}","skill_id":{},"event_type":{},"prev_state":{},"next_state":{},"prev_confidence_ppm":{},"next_confidence_ppm":{},"reason":{},"created_at":{}}}"#,id,q(skill),q(kind),old.as_ref().map(|s|q(s)).unwrap_or_else(||"null".into()),q(new),old_score.map(|v|v.to_string()).unwrap_or_else(||"null".into()),new_score,q(reason),q(created));
+        if out.len()+row.len()+80>256*1024{break;}
+        if emitted>0{out.push(',');}out.push_str(&row);emitted+=1;
+    }
+    write!(&mut out,"],\"audit_events_truncated\":{}}}",emitted<events.len()||events.len()==64).map_err(|_|"audit serialization")?;
+    if out.len()>256*1024{return Err("persisted skill report byte budget");}
+    Ok(out)
 }

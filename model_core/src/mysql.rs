@@ -90,6 +90,22 @@ CREATE TABLE IF NOT EXISTS deputy_skill_source_books (
  PRIMARY KEY (book_id,skill_id), INDEX idx_deputy_skill_book_skill (skill_id),
  CONSTRAINT fk_deputy_skill_book_skill FOREIGN KEY (skill_id) REFERENCES deputy_distilled_skills(skill_id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS deputy_skill_audit_events (
+ event_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+ skill_id CHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ event_type VARCHAR(40) NOT NULL, prev_state VARCHAR(32), next_state VARCHAR(32) NOT NULL,
+ prev_confidence_ppm INT UNSIGNED, next_confidence_ppm INT UNSIGNED NOT NULL,
+ reason VARCHAR(255) NOT NULL, created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+ INDEX idx_skill_audit (skill_id,created_at,event_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS deputy_skill_source_chunks (
+ book_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+ chunk_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ chunk_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ skill_id CHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ PRIMARY KEY (book_id,chunk_id,skill_id), INDEX idx_chunk_skill (skill_id,book_id),
+ CONSTRAINT fk_deputy_chunk_skill FOREIGN KEY (skill_id) REFERENCES deputy_distilled_skills(skill_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS deputy_cross_book_discoveries (
  discovery_id CHAR(128) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
  book_a VARCHAR(255) NOT NULL, book_b VARCHAR(255) NOT NULL,
@@ -1523,6 +1539,52 @@ mod opt12_1_tests {
         db.delete_book(&book).unwrap();assert!(db.get_book(&book).unwrap().is_none());drop(book_guard);
         println!("[PASS] OPT-12.3 reverse index and automatic book hook; [CLEANUP PASS]");
     }
+
+    #[test]
+    #[ignore = "Requires live MySQL and temporary database writes; run alone"]
+    fn opt13_1_live_mysql_audit_and_selective_chunk_invalidation(){
+        let db=Mysql::new().unwrap();db.init_schema().unwrap();db.init_schema().unwrap();
+        let model=format!("opt13-test-{}",simple_uuid());let book=simple_uuid();
+        let id=|s:&str|EvidenceIdentity::derive("opt13-test",&model,s);
+        let mut experiences=Vec::new();let mut skills=Vec::new();
+        for n in 1..=3{
+            let (mut e,_)=fixture(n,ExperienceVerdict::Distilled);
+            e.teacher_model=model.clone();e.experience_id=id(&format!("e{}",n));e.target_claim=id(&format!("t{}",n));
+            let p=id(&format!("p{}",n));e.derivation_digest=EvidenceIdentity::derive("typed-derivation-v1",&e.target_claim.to_hex(),&p.to_hex());
+            let (_,mut ss)=synthesize_governed_skills(std::slice::from_ref(&e),&[(e.experience_id,vec![p])]).unwrap();
+            skills.append(&mut ss);experiences.push(e);
+        }
+        struct AuditGuard<'a>{db:&'a Mysql,book:String,ids:Vec<String>}
+        impl Drop for AuditGuard<'_>{fn drop(&mut self){if let Ok(mut c)=self.db.conn(){for id in &self.ids{let _=c.exec_drop("DELETE FROM deputy_skill_audit_events WHERE skill_id=?",(id,));}let _=c.exec_drop("DELETE FROM knowledge_books WHERE id=?",(&self.book,));}}}
+        let audit=AuditGuard{db:&db,book:book.clone(),ids:skills.iter().map(|s|s.skill_id.to_hex()).collect()};
+        let guard=Cleanup{db:&db,model:model.clone(),experiences:experiences.iter().map(|e|e.experience_id.to_hex()).collect(),skills:audit.ids.clone(),discoveries:vec![]};
+        let mut c=db.conn().unwrap();
+        c.exec_drop("INSERT INTO knowledge_books (id,title,status) VALUES (?,?,'uploaded')",(&book,"OPT13 fixture")).unwrap();
+        let a=simple_uuid();let b=simple_uuid();
+        for (i,chunk) in [&a,&b].iter().enumerate(){c.exec_drop("INSERT INTO knowledge_chunks (id,book_id,chunk_index,text) VALUES (?,?,?,?)",(*chunk,&book,i as u64,"original")).unwrap();}
+        let hash:String=c.query_first("SELECT SHA2('original',256)").unwrap().unwrap();drop(c);
+        let ok=approval(true);
+        let sources:Vec<_>=experiences.iter().map(|e|(e.experience_id,vec![book.clone()])).collect();
+        db.persist_distillation_with_sources(&ok,&experiences,&skills,&[],&sources).unwrap();
+        for (s,chunk) in skills.iter().zip([&a,&b]){
+            db.register_skill_source_chunks(&ok,&s.skill_id,&[(book.clone(),chunk.clone(),hash.clone())]).unwrap();
+        }
+        for s in &skills{assert!(db.transition_skill_lifecycle(&ok,&s.skill_id,"active").unwrap());}
+        db.conn().unwrap().exec_drop("UPDATE knowledge_chunks SET text='changed' WHERE id=?",(&a,)).unwrap();
+        assert_eq!(db.invalidate_skills_for_changed_chunks(&ok,&book).unwrap(),2);
+        assert_eq!(db.invalidate_skills_for_changed_chunks(&ok,&book).unwrap(),0);
+        let states=db.load_skill_lifecycle().unwrap();
+        for (i,s) in skills.iter().enumerate(){
+            assert_eq!(states.iter().find(|r|r.skill_id==s.skill_id.to_hex()).unwrap().lifecycle_state,if i==1{"active"}else{"invalidated_source_changed"});
+            let events:Vec<String>=db.conn().unwrap().exec("SELECT event_type FROM deputy_skill_audit_events WHERE skill_id=? ORDER BY event_id",(s.skill_id.to_hex(),)).unwrap();
+            assert_eq!(events,if i==1{vec!["created","lifecycle_transition"]}else{vec!["created","lifecycle_transition","invalidated_source_changed"]});
+        }
+        guard.clean().unwrap();
+        for id in &audit.ids{db.conn().unwrap().exec_drop("DELETE FROM deputy_skill_audit_events WHERE skill_id=?",(id,)).unwrap();}
+        db.delete_book(&book).unwrap();
+        for id in &audit.ids{let n:Option<u64>=db.conn().unwrap().exec_first("SELECT COUNT(*) FROM deputy_skill_source_chunks WHERE skill_id=?",(id,)).unwrap();assert_eq!(n,Some(0));}
+        println!("[PASS] OPT13 audit and selective invalidation; [CLEANUP PASS]");
+    }
     #[test]
     #[ignore = "Requires live MySQL and temporary database writes; run alone"]
     fn opt12_1_live_mysql_distillation_persistence(){
@@ -1591,7 +1653,7 @@ fn migrate_skill_lifecycle(conn:&mut mysql::PooledConn)->Result<(),String>{
         ("lifecycle_state","VARCHAR(32) NOT NULL DEFAULT 'pending_review'"),
         ("source_books_json","MEDIUMTEXT NULL"),
         ("runtime_success_count","BIGINT UNSIGNED NOT NULL DEFAULT 0"),
-        ("runtime_failure_count","BIGINT UNSIGNED NOT NULL DEFAULT 0")]{
+        ("runtime_failure_count","BIGINT UNSIGNED NOT NULL DEFAULT 0"),("chunk_provenance_complete","TINYINT(1) NOT NULL DEFAULT 0")]{
         let n:Option<u64>=conn.exec_first("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='deputy_distilled_skills' AND COLUMN_NAME=?",(column,)).map_err(|e|e.to_string())?;
         if n==Some(0){conn.query_drop(format!("ALTER TABLE deputy_distilled_skills ADD COLUMN {} {}",column,definition)).map_err(|e|e.to_string())?;}
     }
@@ -1617,6 +1679,7 @@ fn migrate_skill_lifecycle(conn:&mut mysql::PooledConn)->Result<(),String>{
 }
 fn merge_persisted_skill(tx:&mut mysql::Transaction<'_>,s:&DistilledSkill,books:&[String],complete:bool)->Result<(),String>{
     let sig=structural_signature(&s.target_claim,&s.required_premises).to_hex();
+    let previous:Option<(String,u32)>=tx.exec_first("SELECT lifecycle_state,skill_confidence_ppm FROM deputy_distilled_skills WHERE structural_signature=? FOR UPDATE",(&sig,)).map_err(|e|e.to_string())?;
     tx.exec_drop("INSERT INTO deputy_distilled_skills (skill_id,target_claim,required_premises_json,supporting_experiences_json,skill_confidence_ppm,min_supporting_books,depth,active,structural_signature,source_books_json,lifecycle_state) VALUES (?,?,?,?,?,?,?,0,?,?,?) ON DUPLICATE KEY UPDATE skill_id=skill_id",
         (s.skill_id.to_hex(),s.target_claim.to_hex(),deputy_id_json(&s.required_premises),deputy_id_json(&s.supporting_experiences),s.skill_confidence_ppm,s.min_supporting_books as u64,s.depth as u64,&sig,source_json(books),if complete{"pending_review"}else{"needs_review"})).map_err(|e|e.to_string())?;
     let row:(String,String,String,String,String,String)=tx.exec_first("SELECT skill_id,target_claim,required_premises_json,supporting_experiences_json,source_books_json,lifecycle_state FROM deputy_distilled_skills WHERE structural_signature=? FOR UPDATE",(&sig,)).map_err(|e|e.to_string())?.ok_or("structural identity conflict")?;
@@ -1628,6 +1691,9 @@ fn merge_persisted_skill(tx:&mut mysql::Transaction<'_>,s:&DistilledSkill,books:
     let state=if row.5=="invalidated_source_changed"{"invalidated_source_changed"}else if !complete||row.4=="[]"||row.5=="needs_review"{"needs_review"}else{"pending_review"};
     tx.exec_drop("UPDATE deputy_distilled_skills SET supporting_experiences_json=?,source_books_json=?,skill_confidence_ppm=LEAST(skill_confidence_ppm,?),min_supporting_books=LEAST(min_supporting_books,?),depth=GREATEST(depth,?),active=0,lifecycle_state=? WHERE skill_id=?",
         (deputy_id_json(&ids),source_json(&merged),s.skill_confidence_ppm,s.min_supporting_books as u64,s.depth as u64,state,&row.0)).map_err(|e|e.to_string())?;
+    tx.exec_drop("UPDATE deputy_distilled_skills SET chunk_provenance_complete=0 WHERE skill_id=?",(&row.0,)).map_err(|e|e.to_string())?;
+    tx.exec_drop("DELETE FROM deputy_skill_source_chunks WHERE skill_id=?",(&row.0,)).map_err(|e|e.to_string())?;
+    append_skill_audit(tx,&row.0,if previous.is_some(){"merged"}else{"created"},previous.as_ref().map(|(s,c)|(s.as_str(),*c)),"governed distillation")?;
     for book in merged {tx.exec_drop("INSERT INTO deputy_skill_source_books (book_id,skill_id) VALUES (?,?) ON DUPLICATE KEY UPDATE skill_id=skill_id",(&book,&row.0)).map_err(|e|e.to_string())?;}
     Ok(())
 }
@@ -1648,22 +1714,24 @@ impl Mysql{
         if !approval.is_approved(){return Err("lifecycle not approved".into());}
         if !matches!(next_state,"pending_review"|"active"|"needs_review"|"invalidated_source_changed"){return Err("invalid lifecycle state".into());}
         let mut conn=self.conn()?;let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
-        let row:Option<(String,String)>=tx.exec_first("SELECT lifecycle_state,source_books_json FROM deputy_distilled_skills WHERE skill_id=? FOR UPDATE",(skill_id.to_hex(),)).map_err(|e|e.to_string())?;
-        let Some((old,books))=row else{return Ok(false);};
+        let row:Option<(String,String,u32)>=tx.exec_first("SELECT lifecycle_state,source_books_json,skill_confidence_ppm FROM deputy_distilled_skills WHERE skill_id=? FOR UPDATE",(skill_id.to_hex(),)).map_err(|e|e.to_string())?;
+        let Some((old,books,confidence))=row else{return Ok(false);};
         if !lifecycle_transition(&old,next_state)||((next_state=="active"||next_state=="pending_review")&&parse_source_books(&books)?.is_empty()){return Err("lifecycle transition denied".into());}
         tx.exec_drop("UPDATE deputy_distilled_skills SET lifecycle_state=?,active=? WHERE skill_id=?",(next_state,next_state=="active",skill_id.to_hex())).map_err(|e|e.to_string())?;
+        append_skill_audit(&mut tx,&skill_id.to_hex(),"lifecycle_transition",Some((&old,confidence)),"operator approved transition")?;
         tx.commit().map_err(|e|e.to_string())?;Ok(true)
     }
     pub(crate) fn record_skill_runtime_outcome(&self,approval:&CycleApproval,skill_id:&EvidenceIdentity,succeeded:bool)->Result<bool,String>{
         if !approval.is_approved(){return Err("runtime outcome not approved".into());}
         let mut conn=self.conn()?;let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
-        let row:Option<(String,u64,u64)>=tx.exec_first("SELECT lifecycle_state,runtime_success_count,runtime_failure_count FROM deputy_distilled_skills WHERE skill_id=? FOR UPDATE",(skill_id.to_hex(),)).map_err(|e|e.to_string())?;
-        let Some((state,s,f))=row else{return Ok(false);};
+        let row:Option<(String,u64,u64,u32)>=tx.exec_first("SELECT lifecycle_state,runtime_success_count,runtime_failure_count,skill_confidence_ppm FROM deputy_distilled_skills WHERE skill_id=? FOR UPDATE",(skill_id.to_hex(),)).map_err(|e|e.to_string())?;
+        let Some((state,s,f,confidence))=row else{return Ok(false);};
         if state!="active"{return Err("runtime feedback requires active skill".into());}
         let s=s.checked_add(if succeeded{1}else{0}).ok_or("runtime count overflow")?;
         let f=f.checked_add(if succeeded{0}else{1}).ok_or("runtime count overflow")?;
         let review=f>=3&&f>s;
         tx.exec_drop("UPDATE deputy_distilled_skills SET runtime_success_count=?,runtime_failure_count=?,lifecycle_state=?,active=? WHERE skill_id=?",(s,f,if review{"needs_review"}else{"active"},!review,skill_id.to_hex())).map_err(|e|e.to_string())?;
+        append_skill_audit(&mut tx,&skill_id.to_hex(),"runtime_feedback",Some((&state,confidence)),if succeeded{"operator reported success"}else{"operator reported failure"})?;
         tx.commit().map_err(|e|e.to_string())?;Ok(true)
     }
     pub(crate) fn invalidate_skills_for_book(&self,approval:&CycleApproval,book_id:&str)->Result<usize,String>{
@@ -1685,10 +1753,73 @@ impl Mysql{
 
 fn invalidate_book_skills_tx(tx:&mut mysql::Transaction<'_>,book:&str)->Result<usize,String>{
     let ids:Vec<String>=tx.exec("SELECT skill_id FROM deputy_skill_source_books WHERE book_id=? ORDER BY skill_id FOR UPDATE",(book,)).map_err(|e|e.to_string())?;
+    invalidate_skill_ids(tx,ids,"book source changed")
+}
+
+fn append_skill_audit(tx:&mut mysql::Transaction<'_>,id:&str,kind:&str,previous:Option<(&str,u32)>,reason:&str)->Result<(),String>{
+    let (state,confidence):(String,u32)=tx.exec_first("SELECT lifecycle_state,skill_confidence_ppm FROM deputy_distilled_skills WHERE skill_id=? FOR UPDATE",(id,)).map_err(|e|e.to_string())?.ok_or("missing audit skill")?;
+    tx.exec_drop("INSERT INTO deputy_skill_audit_events (skill_id,event_type,prev_state,next_state,prev_confidence_ppm,next_confidence_ppm,reason) VALUES (?,?,?,?,?,?,?)",(id,kind,previous.map(|p|p.0),state,previous.map(|p|p.1),confidence,reason)).map_err(|e|e.to_string())
+}
+fn invalidate_skill_ids(tx:&mut mysql::Transaction<'_>,ids:Vec<String>,reason:&str)->Result<usize,String>{
     let mut n=0usize;
     for id in ids{
-        tx.exec_drop("UPDATE deputy_distilled_skills SET lifecycle_state='invalidated_source_changed',active=0 WHERE skill_id=? AND lifecycle_state<>'invalidated_source_changed'",(&id,)).map_err(|e|e.to_string())?;
-        n=n.checked_add(usize::try_from(tx.affected_rows()).map_err(|_|"invalidation overflow")?).ok_or("invalidation overflow")?;
+        let row:Option<(String,u32)>=tx.exec_first("SELECT lifecycle_state,skill_confidence_ppm FROM deputy_distilled_skills WHERE skill_id=? FOR UPDATE",(&id,)).map_err(|e|e.to_string())?;
+        if let Some((state,confidence))=row{
+            if state=="invalidated_source_changed"{continue;}
+            tx.exec_drop("UPDATE deputy_distilled_skills SET lifecycle_state='invalidated_source_changed',active=0 WHERE skill_id=?",(&id,)).map_err(|e|e.to_string())?;
+            append_skill_audit(tx,&id,"invalidated_source_changed",Some((&state,confidence)),reason)?;
+            n+=1;
+        }
     }
     Ok(n)
+}
+fn valid_chunk_hash(hash:&str)->bool{hash.len()==64&&hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
+#[test]
+fn opt13_1_chunk_hash_contract(){
+    assert!(valid_chunk_hash(&"a".repeat(64)));
+    assert!(!valid_chunk_hash(&"A".repeat(64)));
+    assert!(!valid_chunk_hash(&"a".repeat(63)));
+    assert!(!valid_chunk_hash(&"g".repeat(64)));
+}
+pub(crate) type SkillAuditEvent=(u64,String,String,Option<String>,String,Option<u32>,u32,String,String);
+impl Mysql{
+    pub(crate) fn load_recent_skill_audit(&self)->Result<Vec<SkillAuditEvent>,String>{
+        self.conn()?.query("SELECT event_id,skill_id,event_type,prev_state,next_state,prev_confidence_ppm,next_confidence_ppm,reason,CAST(created_at AS CHAR) FROM deputy_skill_audit_events ORDER BY event_id DESC LIMIT 64").map_err(|e|e.to_string())
+    }
+    // Caller attests complete dependency coverage across ALL supporting books.
+    pub(crate) fn register_skill_source_chunks(&self,approval:&CycleApproval,skill:&EvidenceIdentity,chunks:&[(String,String,String)])->Result<(),String>{
+        if !approval.is_approved()||chunks.is_empty()||chunks.len()>1024{return Err("chunk provenance denied".into());}
+        let mut seen=HashSet::new();let mut books=Vec::new();
+        for (book,id,hash) in chunks{
+            if !valid_source_books(&[book.clone()])||!deputy_field(id,36)||!id.is_ascii()||!valid_chunk_hash(hash)||!seen.insert((book,id)){return Err("invalid chunk provenance".into());}
+            books.push(book.clone());
+        }
+        books.sort();books.dedup();
+        let mut conn=self.conn()?;let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
+        for book in &books{
+            let canonical:Option<String>=tx.exec_first("SELECT id FROM knowledge_books WHERE id=? AND is_active=1 FOR UPDATE",(book,)).map_err(|e|e.to_string())?;
+            if canonical.as_ref()!=Some(book){return Err("source book unavailable".into());}
+        }
+        let id=skill.to_hex();
+        let row:Option<(String,String)>=tx.exec_first("SELECT lifecycle_state,source_books_json FROM deputy_distilled_skills WHERE skill_id=? FOR UPDATE",(&id,)).map_err(|e|e.to_string())?;
+        let (state,stored)=row.ok_or("missing skill")?;
+        if state!="pending_review"||parse_source_books(&stored)?!=books{return Err("incomplete source coverage".into());}
+        for (book,chunk,hash) in chunks{
+            let actual:Option<(String,String)>=tx.exec_first("SELECT id,SHA2(text,256) FROM knowledge_chunks WHERE book_id=? AND id=? FOR UPDATE",(book,chunk)).map_err(|e|e.to_string())?;
+            if actual.as_ref()!=Some(&(chunk.clone(),hash.clone())){return Err("chunk digest mismatch".into());}
+        }
+        tx.exec_drop("DELETE FROM deputy_skill_source_chunks WHERE skill_id=?",(&id,)).map_err(|e|e.to_string())?;
+        for (book,chunk,hash) in chunks{tx.exec_drop("INSERT INTO deputy_skill_source_chunks (book_id,chunk_id,chunk_sha256,skill_id) VALUES (?,?,?,?)",(book,chunk,hash,&id)).map_err(|e|e.to_string())?;}
+        tx.exec_drop("UPDATE deputy_distilled_skills SET chunk_provenance_complete=1 WHERE skill_id=?",(&id,)).map_err(|e|e.to_string())?;
+        tx.commit().map_err(|e|e.to_string())
+    }
+    pub(crate) fn invalidate_skills_for_changed_chunks(&self,approval:&CycleApproval,book_id:&str)->Result<usize,String>{
+        if !approval.is_approved()||!valid_source_books(&[book_id.to_owned()]){return Err("chunk invalidation denied".into());}
+        let mut conn=self.conn()?;let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
+        let canonical:Option<String>=tx.exec_first("SELECT id FROM knowledge_books WHERE id=? FOR UPDATE",(book_id,)).map_err(|e|e.to_string())?;
+        if canonical.as_deref()!=Some(book_id){return Err("source book unavailable".into());}
+        let ids:Vec<String>=tx.exec("SELECT b.skill_id FROM deputy_skill_source_books b JOIN deputy_distilled_skills s ON s.skill_id=b.skill_id WHERE b.book_id=? AND (s.chunk_provenance_complete=0 OR NOT EXISTS (SELECT 1 FROM deputy_skill_source_chunks c WHERE c.book_id=b.book_id AND c.skill_id=b.skill_id) OR EXISTS (SELECT 1 FROM deputy_skill_source_chunks c LEFT JOIN knowledge_chunks k ON BINARY k.id=c.chunk_id AND BINARY k.book_id=c.book_id WHERE c.book_id=b.book_id AND c.skill_id=b.skill_id AND (k.id IS NULL OR SHA2(k.text,256)<>c.chunk_sha256))) ORDER BY b.skill_id FOR UPDATE",(book_id,)).map_err(|e|e.to_string())?;
+        let n=invalidate_skill_ids(&mut tx,ids,"chunk changed, missing or incomplete provenance")?;
+        tx.commit().map_err(|e|e.to_string())?;Ok(n)
+    }
 }
