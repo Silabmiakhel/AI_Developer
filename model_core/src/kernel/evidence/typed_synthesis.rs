@@ -125,6 +125,8 @@ impl TypedGraph {
         if self.nodes.iter().any(|n| !ids.insert(n.id)) { return Err("duplicate typed identity"); }
         let mut seen=HashSet::new();
         let mut related_degree=vec![0usize;self.nodes.len()];
+        let mut provenance=vec![false;self.nodes.len()];
+        let mut supported=vec![false;self.nodes.len()];
         let mut outgoing=vec![Vec::new();self.nodes.len()];
         let mut degree=vec![0usize;self.nodes.len()];
         for (edges, computational) in [(&self.computational,true),(&self.semantic,false)] {
@@ -137,9 +139,16 @@ impl TypedGraph {
                         if !matches!(pair,(Kind::Chunk,Kind::Book)|(Kind::Evidence,Kind::Chunk)|(Kind::Claim,Kind::Evidence)) {
                             return Err("invalid dependency types");
                         }
+                        if matches!(pair.0,Kind::Chunk|Kind::Evidence) {
+                            if provenance[e.from] { return Err("multiple provenance parents"); }
+                            provenance[e.from]=true;
+                        }
                         outgoing[e.from].push(e.to); degree[e.to]+=1;
                     }
-                    Relation::Supports if pair==(Kind::Evidence,Kind::Claim) => {},
+                    Relation::Supports if pair==(Kind::Evidence,Kind::Claim) => {
+                        if supported[e.from] { return Err("multiple supported claims"); }
+                        supported[e.from]=true;
+                    },
                     Relation::RelatedTo if pair==(Kind::Evidence,Kind::Evidence) => {
                         related_degree[e.from]+=1;
                         if related_degree[e.from]>RELATED_K { return Err("related degree bounds"); }
@@ -148,6 +157,9 @@ impl TypedGraph {
                     _ => return Err("invalid semantic types"),
                 }
             }
+        }
+        if self.nodes.iter().enumerate().any(|(i,n)|matches!(n.kind,Kind::Chunk|Kind::Evidence) && !provenance[i]) {
+            return Err("missing provenance parent");
         }
         check_dag(&outgoing,degree)
     }
@@ -272,8 +284,18 @@ pub(crate) fn synthesize_multi_book_with_threshold(mut books:Vec<ApprovedBook>,t
     Ok(graph)
 }
 
-/// Allocation-free aggregate and per-claim reporting. Per-claim counts use
-/// graph scans, not temporary sets; distinct Book nodes are counted once.
+/// Allocation-free aggregate reporting. Claim analysis uses linear scratch.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum ClaimStatus { Uncontested, Contested, Unsupported }
+#[derive(Debug,PartialEq,Eq)]
+pub(crate) struct ClaimReport {
+    pub claim_id:EvidenceIdentity,
+    pub supporting_books:usize,
+    pub supporting_evidence:usize,
+    pub direct_contradictions:usize,
+    pub evidence_contradictions:usize,
+    pub status:ClaimStatus,
+}
 #[derive(Debug,Default,PartialEq,Eq)]
 pub(crate) struct SynthesisSummary {
     pub books:usize,pub chunks:usize,pub evidence:usize,pub claims:usize,
@@ -291,15 +313,74 @@ impl TypedGraph {
         }
         s
     }
-    /// Call on a validated graph. Iterator yields claim ID and distinct book count.
+    /// Linear analysis of synthesized graphs: each Evidence has exactly one
+    /// Chunk parent, each Chunk one Book parent, and at most one supported Claim.
+    /// Contradictions are counted once per incident claim, even if both
+    /// endpoints support that same claim. Unsupported takes precedence.
+    pub(crate) fn analyze_claims(&self)->Vec<ClaimReport> {
+        let n=self.nodes.len();
+        let mut parent=vec![None;n];
+        let mut owner=vec![None;n];
+        let mut report_index=vec![None;n];
+        let mut reports=Vec::new();
+        for (i,node) in self.nodes.iter().enumerate() {
+            if node.kind==Kind::Claim {
+                report_index[i]=Some(reports.len());
+                reports.push(ClaimReport{claim_id:node.id,supporting_books:0,supporting_evidence:0,
+                    direct_contradictions:0,evidence_contradictions:0,status:ClaimStatus::Unsupported});
+            }
+        }
+        for e in &self.computational {
+            if e.kind==Relation::DerivedFrom && matches!(self.nodes[e.from].kind,Kind::Evidence|Kind::Chunk) {
+                parent[e.from]=Some(e.to);
+            }
+        }
+        // Group support edges by claim with a linear adjacency list.
+        let mut books_by_claim=vec![Vec::new();reports.len()];
+        for e in &self.semantic {
+            if e.kind==Relation::Supports {
+                let Some(r)=report_index[e.to] else { continue; };
+                let Some(book)=parent[e.from].and_then(|chunk|parent[chunk]) else { continue; };
+                owner[e.from]=Some(r);
+                reports[r].supporting_evidence+=1;
+                books_by_claim[r].push(book);
+            }
+        }
+        // Claim-index stamps deduplicate books without hashing or sorting.
+        let mut seen=vec![usize::MAX;n];
+        for (r,books) in books_by_claim.iter().enumerate() {
+            for &book in books {
+                if seen[book]!=r {
+                    seen[book]=r;
+                    reports[r].supporting_books+=1;
+                }
+            }
+        }
+        for e in &self.semantic {
+            if e.kind!=Relation::Contradicts { continue; }
+            if self.nodes[e.from].kind==Kind::Claim {
+                for i in [e.from,e.to] {
+                    if let Some(r)=report_index[i] { reports[r].direct_contradictions+=1; }
+                }
+            } else {
+                let a=owner[e.from];
+                let b=owner[e.to];
+                if let Some(r)=a { reports[r].evidence_contradictions+=1; }
+                if b!=a {
+                    if let Some(r)=b { reports[r].evidence_contradictions+=1; }
+                }
+            }
+        }
+        for r in &mut reports {
+            r.status=if r.supporting_evidence==0 { ClaimStatus::Unsupported }
+                else if r.direct_contradictions!=0 || r.evidence_contradictions!=0 { ClaimStatus::Contested }
+                else { ClaimStatus::Uncontested };
+        }
+        reports
+    }
+    /// Compatibility wrapper; analysis runs once, not once per claim.
     pub(crate) fn claim_support_counts(&self)->impl Iterator<Item=(EvidenceIdentity,usize)> + '_ {
-        self.nodes.iter().enumerate().filter(|(_,n)|n.kind==Kind::Claim).map(move |(claim,n)| {
-            let count=self.nodes.iter().enumerate().filter(|(book,b)|b.kind==Kind::Book &&
-                self.semantic.iter().any(|s|s.kind==Relation::Supports && s.to==claim &&
-                    self.computational.iter().any(|e|e.kind==Relation::DerivedFrom && e.from==s.from &&
-                        self.computational.iter().any(|c|c.kind==Relation::DerivedFrom && c.from==e.to && c.to==*book)))).count();
-            (n.id,count)
-        })
+        self.analyze_claims().into_iter().map(|r|(r.claim_id,r.supporting_books))
     }
 }
 
@@ -416,6 +497,47 @@ mod multi_tests {
         assert_eq!(g.claim_support_counts().next().unwrap().1,2);
         assert!(g.semantic.iter().any(|e|e.kind==Relation::RelatedTo && e.from==2 && e.to==7));
         assert!(synthesize_multi_book_with_threshold(vec![book("a",'a'),book("A",'a')],900000,&[]).is_err());
+    }
+    #[test]
+    fn linear_claim_reports_multibook_and_unsupported() {
+        let mut g=synthesize_multi_book_with_threshold(vec![book("a",'a'),book("b",'a')],900000,&[]).unwrap();
+        let r=g.analyze_claims();
+        assert_eq!(r.len(),1);
+        assert_eq!(r[0].supporting_books,2);
+        assert_eq!(r[0].supporting_evidence,4);
+        assert_eq!(r[0].status,ClaimStatus::Uncontested);
+        assert_eq!(r[0].direct_contradictions,0);
+        assert_eq!(r[0].evidence_contradictions,0);
+        assert_eq!(g.claim_support_counts().next(),Some((r[0].claim_id,2)));
+        g.node(EvidenceIdentity::derive("unsupported","test","claim"),Kind::Claim).unwrap();
+        assert!(g.validate().is_ok());
+        assert_eq!(g.analyze_claims()[1].status,ClaimStatus::Unsupported);
+    }
+    #[test]
+    fn linear_claim_reports_direct_and_indirect() {
+        let input=||vec![book("a",'a'),book("b",'c')];
+        let g=synthesize_multi_book_with_threshold(input(),900000,&[]).unwrap();
+        let ids:Vec<_>=g.nodes.iter().filter(|n|n.kind==Kind::Claim).map(|n|n.id).collect();
+        let ev:Vec<_>=g.nodes.iter().filter(|n|n.kind==Kind::Evidence).map(|n|n.id).collect();
+        let direct=ApprovedContradiction{from:ids[0],to:ids[1],approved:true};
+        let h=synthesize_multi_book_with_threshold(input(),900000,&[direct]).unwrap();
+        for r in h.analyze_claims() {
+            assert_eq!(r.status,ClaimStatus::Contested);
+            assert_eq!(r.direct_contradictions,1);
+            assert_eq!(r.evidence_contradictions,0);
+        }
+        let cross=ApprovedContradiction{from:ev[0],to:ev[2],approved:true};
+        let same=ApprovedContradiction{from:ev[0],to:ev[1],approved:true};
+        let h=synthesize_multi_book_with_threshold(input(),900000,&[cross,same]).unwrap();
+        let r=h.analyze_claims();
+        assert_eq!(r[0].evidence_contradictions,2);
+        assert_eq!(r[1].evidence_contradictions,1);
+        for x in r {
+            assert_eq!(x.status,ClaimStatus::Contested);
+            assert_eq!(x.direct_contradictions,0);
+            assert_eq!(x.supporting_books,1);
+            assert_eq!(x.supporting_evidence,2);
+        }
     }
     #[test]
     fn explicit_contradictions_only() {
