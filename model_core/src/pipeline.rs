@@ -615,3 +615,93 @@ fn opt14_3_global_cache_invalidation_and_hybrid_fusion(){
     assert_eq!(resident.store.search(&[1.0,0.0],200).unwrap()[0].0,"a");
     assert_eq!(crate::retrieval::fuse_rrf_ppm(Some(1),Some(1)).unwrap(),1_000_000);
 }
+
+#[test]
+#[ignore = "Requires live MySQL and temporary database writes; run alone"]
+fn opt15_3_live_embedding_transition_cycle(){
+    crate::mysql::with_opt15_3_isolated_database(|db|{
+        let root=std::env::temp_dir().join(format!("madar-opt15-3-{}",simple_uuid()));
+        std::fs::create_dir(&root).unwrap();
+        struct TempRoot(PathBuf);
+        impl Drop for TempRoot{
+            fn drop(&mut self){
+                if self.0.exists(){
+                    if let Err(e)=std::fs::remove_dir_all(&self.0){
+                        eprintln!("OPT15.3 temporary directory cleanup failed: {}",e);
+                    }
+                }
+            }
+        }
+        let guard=TempRoot(root.clone());
+        let pipe=Pipeline::new(db.clone(),root.clone()).unwrap();
+        let initial=KBSettings::default();
+        {
+            let _transition=pipe.embedding_transition.write().unwrap();
+            assert!(!pipe.apply_settings(initial.clone()).unwrap());
+        }
+        let ids=[simple_uuid(),simple_uuid()];
+        let query="madartransition astronomy evidence";
+        let old_embed=|_:&[String],_:&str|->Result<Vec<Vec<f32>>,String>{
+            panic!("local 128-dimensional embedding must not call external embedder")
+        };
+        for id in &ids{
+            let filename=format!("{}.txt",id);
+            let body=format!("{} describes a controlled retrieval test with reproducible scientific observations.",query);
+            std::fs::write(pipe.resources().join("originals").join(&filename),&body).unwrap();
+            db.insert_book(&Book{id:id.clone(),title:format!("OPT15.3 {}",id),is_active:true,
+                original_filename:Some(filename),author:None,language:Some("en".into()),subject:None,
+                edition:None,category:Some("book".into()),file_type:Some("txt".into()),
+                file_size:Some(body.len() as i64),total_pages:0,total_chunks:0,total_vectors:0,
+                embedding_model:None,embedding_version:None,index_file:None,status:"uploaded".into(),error_message:None}).unwrap();
+            pipe.index_book(id,&old_embed).unwrap();
+            let vectors=db.get_vectors(Some(id)).unwrap();
+            assert!(!vectors.is_empty());
+            assert!(vectors.iter().all(|v|v.2==128));
+        }
+        assert_eq!(pipe.rebuild_global_index().unwrap().1,128);
+        assert!(pipe.global_cache.lock().unwrap().is_some());
+        let mut next=initial;
+        next.embedding_model="opt15-3-fixture-1024".into();
+        next.embedding_model_id="opt15-3-fixture-1024".into();
+        next.embedding_model_path=Some("opt15-3-mock-only".into());
+        {
+            let _transition=pipe.embedding_transition.write().unwrap();
+            assert!(pipe.apply_settings(next).unwrap());
+        }
+        assert!(pipe.global_cache.lock().unwrap().is_none());
+        assert_eq!(pipe.pending_books().unwrap().len(),2);
+        assert!(pipe.search(query,&old_embed).unwrap().is_empty());
+        assert!(pipe.rebuild_global_index().unwrap_err().contains("re-index all affected books"));
+        // Reload from MySQL to verify that the pending state survives a new Pipeline.
+        let resumed=Pipeline::new(db.clone(),root.clone()).unwrap();
+        assert!(resumed.reindex_required().unwrap());
+        drop(resumed);
+        let new_embed=|texts:&[String],path:&str|->Result<Vec<Vec<f32>>,String>{
+            assert_eq!(path,"opt15-3-mock-only");
+            Ok(texts.iter().map(|_|{let mut v=vec![0.0f32;1024];v[0]=1.0;v}).collect())
+        };
+        pipe.reindex_book(&ids[0],true,&new_embed).unwrap();
+        assert!(pipe.reindex_required().unwrap());
+        assert_eq!(pipe.pending_books().unwrap(),vec![ids[1].clone()]);
+        assert!(pipe.search(query,&old_embed).unwrap().is_empty());
+        assert!(pipe.rebuild_global_index().is_err());
+        assert!(db.get_vectors(Some(&ids[0])).unwrap().iter().all(|v|v.2==1024));
+        assert!(db.get_vectors(Some(&ids[1])).unwrap().iter().all(|v|v.2==128));
+        pipe.reindex_book(&ids[1],true,&new_embed).unwrap();
+        assert!(!pipe.reindex_required().unwrap());
+        let (count,dim)=pipe.rebuild_global_index().unwrap();
+        assert!(count>=2);assert_eq!(dim,1024);
+        let hits=pipe.search(query,&new_embed).unwrap();
+        for id in &ids{
+            assert!(hits.iter().any(|h|&h.book_id==id&&h.text.contains(query)&&h.vector_score>0.99));
+            let vectors=db.get_vectors(Some(id)).unwrap();
+            assert!(!vectors.is_empty()&&vectors.iter().all(|v|v.2==1024));
+        }
+        drop(pipe);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!root.exists());
+        drop(guard);
+        println!("[PASS] OPT15.3 128 -> 1024 embedding transition, persistent pending state, cache and hybrid search");
+        println!("[CLEANUP PASS] temporary resource directory removed");
+    });
+}

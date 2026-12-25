@@ -2076,3 +2076,47 @@ impl Mysql{
         tx.commit().map_err(|e|e.to_string())
     }
 }
+
+#[cfg(test)]
+pub(crate) fn with_opt15_3_isolated_database<F>(run:F)
+where F:FnOnce(std::sync::Arc<Mysql>){
+    // Never change the configured database: global retrieval spans every active book.
+    let original=Mysql::new().expect("connect to configured MySQL");
+    let mut admin=original.conn().unwrap();
+    type SettingsSnapshot=Vec<(String,String,String)>;
+    let snapshot_sql="SELECT `key`,`value`,CAST(updated_at AS CHAR) FROM knowledge_settings ORDER BY BINARY `key`";
+    let before:SettingsSnapshot=admin.query(snapshot_sql).unwrap();
+    let name=format!("madar_opt15_3_{}",simple_uuid().replace("-",""));
+    assert!(name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'));
+    admin.query_drop(format!("CREATE DATABASE `{}` CHARACTER SET utf8mb4",name)).expect("test requires CREATE/DROP DATABASE privileges");
+    let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        let opts=mysql::Opts::from_url(&db_config_from_env().unwrap()).unwrap();
+        let opts=mysql::OptsBuilder::from_opts(opts).db_name(Some(name.clone()));
+        let db=std::sync::Arc::new(Mysql{pool:Pool::new(opts).unwrap()});
+        db.init_schema().unwrap();
+        let restore=||->Result<(),String>{
+            let mut conn=db.conn()?;
+            let mut tx=conn.start_transaction(mysql::TxOpts::default()).map_err(|e|e.to_string())?;
+            tx.query_drop("DELETE FROM knowledge_settings").map_err(|e|e.to_string())?;
+            for (key,value,stamp) in &before{
+                tx.exec_drop("INSERT INTO knowledge_settings (`key`,`value`,updated_at) VALUES (?,?,?)",(key,value,stamp)).map_err(|e|e.to_string())?;
+            }
+            tx.commit().map_err(|e|e.to_string())?;
+            let after:SettingsSnapshot=conn.query(snapshot_sql).map_err(|e|e.to_string())?;
+            if after!=before{return Err("settings snapshot mismatch".into());}
+            Ok(())
+        };
+        restore().expect("seed isolated settings snapshot");
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||run(db.clone())));
+        restore().expect("restore exact isolated settings snapshot");
+        if let Err(payload)=result{std::panic::resume_unwind(payload);}
+    }));
+    // The isolated pool has been dropped before dropping its schema, even on unwind.
+    admin.query_drop(format!("DROP DATABASE `{}`",name)).expect("drop isolated test database");
+    let exists:Option<u64>=admin.exec_first("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?",&(name,)).unwrap();
+    assert_eq!(exists,Some(0));
+    let after:SettingsSnapshot=admin.query(snapshot_sql).unwrap();
+    assert_eq!(before,after,"configured database settings must remain untouched");
+    println!("[CLEANUP PASS] isolated schema removed; original knowledge_settings unchanged");
+    if let Err(payload)=outcome{std::panic::resume_unwind(payload);}
+}
