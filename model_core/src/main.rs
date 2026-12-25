@@ -18,6 +18,7 @@ mod output_validation;
 mod http;
 use madar_model_core::json;
 mod mysql;
+mod retrieval;
 mod pipeline;
 
 use crate::http::{http_json_request_at, parse_multipart, read_http_request, write_http_response};

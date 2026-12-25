@@ -295,6 +295,12 @@ impl Mysql {
             conn.exec_drop(stmt, ()).map_err(|e| format!("schema: {}", e))?;
         }
         migrate_skill_lifecycle(&mut conn)?;
+        let fulltext:Option<u64>=conn.query_first("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='knowledge_chunks' AND INDEX_NAME='idx_knowledge_chunks_fulltext'").map_err(|e|e.to_string())?;
+        if fulltext==Some(0){
+            conn.query_drop("ALTER TABLE knowledge_chunks ADD FULLTEXT INDEX idx_knowledge_chunks_fulltext (text)").map_err(|e|e.to_string())?;
+        }
+        let definition:Vec<(String,String)>=conn.query("SELECT COLUMN_NAME,INDEX_TYPE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='knowledge_chunks' AND INDEX_NAME='idx_knowledge_chunks_fulltext' ORDER BY SEQ_IN_INDEX").map_err(|e|e.to_string())?;
+        if definition!=vec![("text".to_owned(),"FULLTEXT".to_owned())]{return Err("unexpected retrieval index definition".into());}
         // Register existing entries without deleting historical duplicates.
         let existing: Vec<(String, String)> = conn.query("SELECT question, answer FROM fast_aq_entries").map_err(|e| e.to_string())?;
         for (question, answer) in existing {
@@ -1822,4 +1828,65 @@ impl Mysql{
         let n=invalidate_skill_ids(&mut tx,ids,"chunk changed, missing or incomplete provenance")?;
         tx.commit().map_err(|e|e.to_string())?;Ok(n)
     }
+}
+
+pub struct MysqlLexicalHybridRetriever<'a>{pub db:&'a Mysql}
+impl crate::retrieval::SemanticCandidateRetriever for MysqlLexicalHybridRetriever<'_>{
+    fn retrieve_candidates(&self,q:&crate::retrieval::RetrievalQuery)->Result<Vec<crate::retrieval::RetrievalCandidate>,String>{
+        use crate::retrieval::{CandidateReranker,DeterministicRrfReranker,RetrievalCandidate,MAX_TOP_K};
+        q.validate()?;
+        if q.allowed_book_ids.is_empty(){return Ok(vec![]);}
+        let placeholders=vec!["?";q.allowed_book_ids.len()].join(",");
+        let allowed:Vec<mysql::Value>=q.allowed_book_ids.iter().map(|s|mysql::Value::from(s.as_str())).collect();
+        let mut conn=self.db.conn()?;
+        let mut tx=conn.start_transaction(mysql::TxOpts::default().set_isolation_level(Some(mysql::IsolationLevel::RepeatableRead))).map_err(|e|e.to_string())?;
+        let mut candidates=Vec::new();
+        if !q.text.trim().is_empty(){
+            let sql=format!("SELECT k.id,b.id FROM knowledge_chunks k JOIN knowledge_books b ON b.id=k.book_id WHERE b.is_active=TRUE AND b.status='indexed' AND BINARY b.id IN ({}) AND MATCH(k.text) AGAINST (? IN NATURAL LANGUAGE MODE)>0 ORDER BY MATCH(k.text) AGAINST (? IN NATURAL LANGUAGE MODE) DESC,BINARY b.id,BINARY k.id LIMIT 50",placeholders);
+            let mut params=allowed.clone();params.push(mysql::Value::from(q.text.as_str()));params.push(mysql::Value::from(q.text.as_str()));
+            let rows:Vec<(String,String)>=tx.exec(sql,mysql::Params::Positional(params)).map_err(|e|e.to_string())?;
+            for (i,(chunk_id,book_id)) in rows.into_iter().enumerate(){
+                candidates.push(RetrievalCandidate{chunk_id,book_id,score_ppm:0,lexical_rank:Some(i as u32+1),vector_rank:None,backend:"mysql_fulltext"});
+            }
+        }
+        if !q.vector_ranked_chunk_ids.is_empty(){
+            let sql=format!("SELECT k.id,b.id FROM knowledge_chunks k JOIN knowledge_books b ON b.id=k.book_id WHERE b.is_active=TRUE AND b.status='indexed' AND BINARY b.id IN ({}) AND BINARY k.id IN ({}) LIMIT {}",placeholders,vec!["?";q.vector_ranked_chunk_ids.len()].join(","),MAX_TOP_K);
+            let mut params=allowed;params.extend(q.vector_ranked_chunk_ids.iter().map(|s|mysql::Value::from(s.as_str())));
+            let rows:Vec<(String,String)>=tx.exec(sql,mysql::Params::Positional(params)).map_err(|e|e.to_string())?;
+            for (chunk_id,book_id) in rows{
+                let rank=q.vector_ranked_chunk_ids.iter().position(|s|s==&chunk_id).ok_or("unexpected vector candidate")? as u32+1;
+                candidates.push(RetrievalCandidate{chunk_id,book_id,score_ppm:0,lexical_rank:None,vector_rank:Some(rank),backend:"upstream_vector"});
+            }
+        }
+        tx.commit().map_err(|e|e.to_string())?;
+        DeterministicRrfReranker.rerank(q,candidates)
+    }
+}
+#[test]
+#[ignore = "Requires live MySQL and temporary database writes; run alone"]
+fn opt14_1_live_mysql_hybrid_fulltext_retrieval(){
+    use crate::retrieval::{RetrievalQuery,SemanticCandidateRetriever};
+    let db=Mysql::new().unwrap();db.init_schema().unwrap();db.init_schema().unwrap();
+    let book=simple_uuid();let excluded=simple_uuid();
+    struct Guard<'a>{db:&'a Mysql,ids:Vec<String>}
+    impl Drop for Guard<'_>{fn drop(&mut self){for id in &self.ids{if let Err(e)=self.db.delete_book(id){eprintln!("retrieval cleanup: {}",e);}}}}
+    let guard=Guard{db:&db,ids:vec![book.clone(),excluded.clone()]};
+    let a=simple_uuid();let b=simple_uuid();let c=simple_uuid();
+    let term=format!("madarretrieval{}",book.replace("-",""));
+    let mut conn=db.conn().unwrap();
+    for id in &guard.ids{conn.exec_drop("INSERT INTO knowledge_books (id,title,status,is_active) VALUES (?,?,'indexed',1)",(id,"OPT14 fixture")).unwrap();}
+    for (id,owner,body) in [(&a,&book,term.as_str()),(&b,&book,"unrelated astronomy"),(&c,&excluded,term.as_str())]{
+        conn.exec_drop("INSERT INTO knowledge_chunks (id,book_id,chunk_index,text) VALUES (?,?,0,?)",(id,owner,body)).unwrap();
+    }
+    drop(conn);
+    let mut q=RetrievalQuery{text:term,vector:Some(vec![1.0]),allowed_book_ids:[book.clone()].into_iter().collect(),top_k:50,vector_ranked_chunk_ids:vec![a.clone(),b.clone(),c.clone()]};
+    let engine=MysqlLexicalHybridRetriever{db:&db};
+    let rows=engine.retrieve_candidates(&q).unwrap();
+    assert_eq!(rows.len(),2);assert_eq!(rows[0].chunk_id,a);assert_eq!(rows[0].score_ppm,1_000_000);
+    assert_eq!(rows[1].chunk_id,b);assert_eq!(rows[1].lexical_rank,None);
+    q.top_k=1;assert_eq!(engine.retrieve_candidates(&q).unwrap().len(),1);
+    db.set_book_active(&book,false).unwrap();assert!(engine.retrieve_candidates(&q).unwrap().is_empty());
+    for id in &guard.ids{db.delete_book(id).unwrap();assert!(db.get_book(id).unwrap().is_none());}
+    for id in [&a,&b,&c]{let n:Option<u64>=db.conn().unwrap().exec_first("SELECT COUNT(*) FROM knowledge_chunks WHERE id=?",(id,)).unwrap();assert_eq!(n,Some(0));}
+    println!("[PASS] OPT14 hybrid FULLTEXT retrieval; [CLEANUP PASS]");
 }
