@@ -7,10 +7,7 @@ pub(super) struct CalibrationDomain {
     max:[usize;4],
 }
 fn features(f:&GraphFeatures)->Result<[usize;4],&'static str>{
-    if f.nodes==0 || f.visit_cap==0 || f.visit_cap>f.nodes ||
-        f.root_degree>=f.nodes || f.root_degree>f.edges || f.root_degree>=f.visit_cap {
-        return Err("invalid features");
-    }
+    f.validate()?;
     Ok([f.nodes,f.edges,f.root_degree,f.visit_cap])
 }
 impl CalibrationDomain {
