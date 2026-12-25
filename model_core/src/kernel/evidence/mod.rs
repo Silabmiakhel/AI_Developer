@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod fresh_holdout_benchmark;
+#[cfg(test)]
 mod adaptive_impact_order;
 #[cfg(test)]
 mod micro_probe_resume;
