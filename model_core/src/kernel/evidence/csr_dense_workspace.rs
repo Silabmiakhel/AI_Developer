@@ -33,7 +33,13 @@ impl CsrStorage {
         queue.try_reserve_exact(cap).map_err(|_| "queue allocation")?;
         mark(&mut bits,root);
         queue.push(root);
-        let mut cursor=0;
+        self.finish_dense(queue,bits,0,cap)
+    }
+
+    // Shared specialized hot loop: no engine dispatch or edge cursor in the loop.
+    fn finish_dense(&self, mut queue:Vec<NodeId>, mut bits:Vec<u64>, mut cursor:usize, cap:usize)
+        -> Result<Vec<NodeId>, &'static str>
+    {
         while cursor<queue.len() {
             let node=queue[cursor];
             cursor+=1;
@@ -45,6 +51,37 @@ impl CsrStorage {
             }
         }
         Ok(queue)
+    }
+
+    // FN-UEGDI-074: resume a private probe prefix on the same immutable CSR.
+    // Caller guarantees BFS prefix completeness and holds the workspace lease.
+    pub(super) fn resume_dense(&self, prefix:&[NodeId], cursor:usize, edge:usize, cap:usize, budget:usize)
+        -> Result<Vec<NodeId>, &'static str>
+    {
+        if prefix.is_empty() || cursor>=prefix.len() || prefix.len()>cap || cap>self.node_count() {
+            return Err("invalid probe state");
+        }
+        if dense_bfs_memory(self.node_count(),cap)?.admission_bytes>budget {
+            return Err("workspace budget");
+        }
+        let row=self.neighbors(prefix[cursor]).ok_or("unknown node")?;
+        let tail=row.get(edge..).ok_or("invalid probe edge")?;
+        let words=self.node_count()/64+usize::from(self.node_count()%64!=0);
+        let mut bits=zeroed(words,0u64)?;
+        let mut queue=Vec::new();
+        queue.try_reserve_exact(cap).map_err(|_| "queue allocation")?;
+        for &id in prefix {
+            if id.index()>=self.node_count() || !mark(&mut bits,id) { return Err("invalid probe node"); }
+            queue.push(id);
+        }
+        // Finish the partially processed row once, outside the shared hot loop.
+        for &child in tail {
+            if mark(&mut bits,child) {
+                if queue.len()==cap { return Err("visit limit"); }
+                queue.push(child);
+            }
+        }
+        self.finish_dense(queue,bits,cursor+1,cap)
     }
 
     // FN-UEGDI-056: deterministic induced topological order using dense degrees.
