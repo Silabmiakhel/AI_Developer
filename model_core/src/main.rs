@@ -439,12 +439,60 @@ fn make_embedder(state: &Arc<Mutex<AppState>>) -> Arc<dyn Fn(&[String], &str) ->
     })
 }
 
+// FIX-01/07: exact allowlist, never substring-match a scientific request.
+fn detect_conversational_greeting(msg: &str) -> Option<&'static str> {
+    let normalized = msg.trim().trim_end_matches(|c: char| matches!(c, '!' | '.' | '؟' | '?' | '،' | '！')).trim().to_lowercase();
+    let normalized = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+    match normalized.as_str() {
+        "سلام" | "درود" | "صبح بخیر" | "عصر بخیر" | "شب بخیر" => Some("سلام! خوش آمدید."),
+        "چطوری" | "چطور هستی" | "حال شما چطور است" => Some("سلام! آماده کمک هستم."),
+        "ممنون" | "تشکر" | "سپاس" | "متشکرم" => Some("خواهش می‌کنم."),
+        "السلام علیکم" | "السلام عليكم" | "مرحبا" | "مرحباً" | "أهلا" | "أهلاً" | "صباح الخير" | "مساء الخير" => Some("أهلاً وسهلاً!"),
+        "كيف حالك" => Some("أهلاً! أنا جاهز للمساعدة."),
+        "شكرا" | "شكراً" => Some("عفواً."),
+        "hello" | "hi" | "hey" | "good morning" | "good evening" => Some("Hello! How can I help?"),
+        "how are you" => Some("Hello! I'm ready to help."),
+        "thanks" | "thank you" => Some("You're welcome."),
+        _ => None,
+    }
+}
+
+fn localized_grounding_refusal(msg: &str) -> &'static str {
+    let arabic_script = msg.chars().any(|c| matches!(c, '\u{0600}'..='\u{06ff}' | '\u{0750}'..='\u{077f}' | '\u{08a0}'..='\u{08ff}') && c.is_alphabetic());
+    if !arabic_script { return GROUNDING_REFUSAL; }
+    let persian = msg.chars().any(|c| matches!(c, 'پ' | 'چ' | 'ژ' | 'گ' | 'ک' | 'ی'))
+        || msg.split_whitespace().any(|w| matches!(w.trim_matches(|c: char| !c.is_alphabetic()), "است" | "چیست" | "چه" | "را" | "در" | "از" | "برای" | "چگونه"));
+    let arabic = msg.split_whitespace().any(|w| matches!(w.trim_matches(|c: char| !c.is_alphabetic()), "ما" | "ماذا" | "كيف" | "لماذا" | "هل" | "أين" | "متى" | "هو" | "هي" | "من" | "في" | "عن" | "اشرح"))
+        || msg.chars().any(|c| matches!(c, 'ة' | 'أ' | 'إ' | 'ى'));
+    if arabic && !persian { "لا توجد معلومات كافية في قاعدة المعرفة للإجابة عن هذا السؤال." }
+    else { "اطلاعات کافی در پایگاه دانش برای پاسخ به این سؤال وجود ندارد." }
+}
+
+#[test]
+fn fix01_07_greetings_and_language() {
+    for msg in ["سلام", "صبح بخیر", "چطوری؟", "ممنون", "السلام عليكم", "مرحبا", "Hello!", "Thanks"] {
+        assert!(detect_conversational_greeting(msg).is_some(), "{}", msg);
+    }
+    for msg in ["سلام C++ چیست؟", "Hello, what is C++?", "مرحبا ما هو العلم؟", "توکن چیست", "Hi explain TCP", "سلام؟ تاریخ چیست", ""] {
+        assert!(detect_conversational_greeting(msg).is_none(), "{}", msg);
+    }
+    assert!(localized_grounding_refusal("توکن چیست").starts_with("اطلاعات"));
+    assert!(localized_grounding_refusal("ما هو العلم؟").starts_with("لا توجد"));
+    assert_eq!(localized_grounding_refusal("What is C++?"), GROUNDING_REFUSAL);
+}
+
 fn route_chat(body: &str, state: &Arc<Mutex<AppState>>) -> (String, String, String) {
     let ct = json_ct();
     let req = Json::parse(body).unwrap_or(Json::Null);
     let message = req.get_str("message").unwrap_or("").trim().to_string();
     if message.is_empty() { return err_json("400 Bad Request", "message is required"); }
-    let grounded = req.get_bool("grounded").unwrap_or(true);
+    if let Some(reply) = detect_conversational_greeting(&message) {
+        return ("200 OK".into(), ct, format!(
+            "{{\"ok\":true,\"reply\":{},\"refusal\":false,\"grounded\":false,\"conversational\":true,\"sources\":0,\"public_sources\":[]}}",
+            json_string(reply)));
+    }
+    // All non-conversational requests must use the KB, even if a caller asks otherwise.
+    let grounded = true;
     let (kb, db) = { let st = state.lock().unwrap(); (Arc::clone(&st.kb), Arc::clone(&st.db)) };
 
     // Fast A&Q is checked before retrieval. Never use drafts or caller-supplied evidence.
@@ -529,7 +577,7 @@ fn route_chat(body: &str, state: &Arc<Mutex<AppState>>) -> (String, String, Stri
     let sources:Vec<_>=sources.into_iter().enumerate().filter(|(i,_)|packet.allowed.contains(&(i+1))).map(|(_,s)|s).collect();
     kernel::observe_evidence(source_count,context.len(),structural_signal,retrieval_start.elapsed().as_micros().min(u64::MAX as u128) as u64);
     if grounded && context.is_empty(){
-        return ("200 OK".into(),ct,format!("{{\"ok\":true,\"reply\":{},\"refusal\":true,\"grounded\":true,\"sources\":[],\"public_sources\":[]}}",json_string(GROUNDING_REFUSAL)));
+        return ("200 OK".into(),ct,format!("{{\"ok\":true,\"reply\":{},\"refusal\":true,\"grounded\":true,\"sources\":[],\"public_sources\":[]}}",json_string(localized_grounding_refusal(&message))));
     }
     if let Err(e)=ensure_ready(state){return err_json("503 Service Unavailable",&e);}
     match call_llama_chat(&settings, &model_message, &context, grounded) {
@@ -538,20 +586,24 @@ fn route_chat(body: &str, state: &Arc<Mutex<AppState>>) -> (String, String, Stri
             let allowed = packet.allowed;
             let verifier_addr = std::env::var("MADAR_OUTPUT_VERIFIER_ADDR").unwrap_or_default();
             let generator_addr = format!("{}:{}", settings.llama_host, settings.llama_port);
+            let verifier_addr = verifier_addr.trim();
+            let internal_ok = output_validation::verify_grounded_citations(&reply, &allowed);
             let accepted = grounded && req.get("sources").is_none() && req.get("context").is_none()
-                && !verifier_addr.trim().is_empty() && verifier_addr != generator_addr
-                && output_validation::verify(&verifier_addr, &message, &reply, &context, &allowed);
+                && !context.trim().is_empty() && internal_ok
+                && (verifier_addr.is_empty() || (verifier_addr != generator_addr
+                    && output_validation::verify(verifier_addr, &message, &reply, &context, &allowed)));
+            let validation = if verifier_addr.is_empty() { "citations_only" } else { "passed" };
             if !accepted {
                 let _ = db.insert_log(None, "output_validation_rejected", Some("Evidence verification failed or verifier unavailable"));
                 return ("200 OK".into(), ct, format!(
                     "{{\"ok\":true,\"reply\":{},\"refusal\":true,\"grounded\":true,\"sources\":0,\"public_sources\":[],\"validation\":\"rejected\"}}",
-                    json_string(GROUNDING_REFUSAL)));
+                    json_string(localized_grounding_refusal(&message))));
             }
-            let _ = db.insert_log(None, "output_validation_passed", None);
+            let _ = db.insert_log(None, if verifier_addr.is_empty() { "output_citations_passed" } else { "output_validation_passed" }, None);
             let pub_json: Vec<String> = sources.iter().map(|s| json_of(s)).collect();
             ("200 OK".into(), ct, format!(
-                "{{\"ok\":true,\"reply\":{},\"refusal\":false,\"grounded\":{},\"sources\":{},\"public_sources\":[{}],\"validation\":\"passed\"}}",
-                json_string(&reply), grounded, source_count, pub_json.join(",")
+                "{{\"ok\":true,\"reply\":{},\"refusal\":false,\"grounded\":{},\"sources\":{},\"public_sources\":[{}],\"validation\":{}}}",
+                json_string(&reply), grounded, source_count, pub_json.join(","), json_string(validation)
             ))
         }
         Err(e) => err_json("502 Bad Gateway", &e),
