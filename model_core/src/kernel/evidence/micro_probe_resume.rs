@@ -65,25 +65,32 @@ fn run(g:&CsrStorage,root:NodeId,limit:usize,l:&Arc<ResourceLedger>,forced:Optio
     let queue_bytes=cap.checked_mul(size_of::<NodeId>()).ok_or("overflow")?;
     let bytes=if route==Route::Dense{dense_bfs_memory(g.node_count(),cap)?.admission_bytes}else{queue_bytes};
     let lease=l.reserve(bytes).ok_or("workspace budget")?;
+    let q=match route{
+        Route::Dense=>g.resume_dense(&p.nodes[..p.len],p.cursor,p.edge,cap,bytes)?,
+        Route::Sparse=>resume_sparse(g,&p,cap,l)?,
+        Route::Inline=>return Err("invalid resume route"),
+    };
+    Ok(ResultNodes{nodes:Nodes::Heap(Output{nodes:q,_lease:lease}),route,discovered,scanned})
+}
+// FN-UEGDI-075: specialized sparse continuation, no per-edge engine dispatch.
+fn resume_sparse(g:&CsrStorage,p:&Probe,cap:usize,l:&Arc<ResourceLedger>)->Result<Vec<NodeId>,&'static str>{
     let mut q=Vec::new();q.try_reserve_exact(cap).map_err(|_|"queue allocation")?;
     q.extend_from_slice(&p.nodes[..p.len]);
-    let mut bits=if route==Route::Dense{allocated(g.node_count()/64+usize::from(g.node_count()%64!=0),0u64)?}else{Vec::new()};
-    let mut table=if route==Route::Sparse{Some(Table::new(64,l)?)}else{None};
-    let mut mark=|id:NodeId|->Result<bool,&'static str>{
-        if let Some(t)=&mut table{return t.insert(id,l);}
-        let i=id.index();let mask=1u64<<(i%64);let word=&mut bits[i/64];let fresh=*word&mask==0;*word|=mask;Ok(fresh)
-    };
-    for &id in &q{mark(id)?;}
-    let mut cursor=p.cursor;let mut edge=p.edge;
+    let mut table=Table::new(64,l)?;
+    for &id in &q{table.insert(id,l)?;}
+    let row=g.neighbors(q[p.cursor]).ok_or("unknown node")?;
+    for &child in row.get(p.edge..).ok_or("invalid probe edge")?{
+        if table.insert(child,l)?{if q.len()==cap{return Err("visit limit");}q.push(child);}
+    }
+    let mut cursor=p.cursor+1;
     while cursor<q.len(){
         let row=g.neighbors(q[cursor]).ok_or("unknown node")?;
-        while edge<row.len(){
-            let child=row[edge];edge+=1;
-            if mark(child)?{if q.len()==cap{return Err("visit limit");}q.push(child);}
+        cursor+=1;
+        for &child in row{
+            if table.insert(child,l)?{if q.len()==cap{return Err("visit limit");}q.push(child);}
         }
-        cursor+=1;edge=0;
     }
-    Ok(ResultNodes{nodes:Nodes::Heap(Output{nodes:q,_lease:lease}),route,discovered,scanned})
+    Ok(q)
 }
 #[test]
 fn micro_probe_boundaries(){
