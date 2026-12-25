@@ -307,3 +307,6 @@ Final gate TEST-UEGDI-044 pending: current main all-target check and release evi
 
 ### TEST-UEGDI-044 — final command status
 User console at revision 5e1e5bd confirms fast-forward, all-target check 1.19s exit 0, release evidence test command exit 0 with output redirected to opt06_final_validation.txt. Detailed test counts not present in uploaded console transcript; expected counts not yet independently confirmed. Request existing redirected file, no rerun. Final closure pending detailed report. Existing dead-code warnings are not evidence that experimental components can safely be deleted.
+
+### TEST-UEGDI-044 — complete final report and closure
+Original opt06_final_validation.txt confirms revision 5e1e5bd final evidence suite: cached release build 0.31s; 89 selected, 77 passed, 0 failed, 12 ignored, 27 filtered, 0.55s; exit 0 from preceding console. All-target check 1.19s exit 0. Named resource, generation, workspace and independent closure tests passed. OPT-06 A–I closed in experimental scope. Production integration gates in DECISION-UEGDI-044 remain open; no hard RSS cap or production publication claim. OPT-07 adaptive selection calibration may begin. No further OPT-06 rerun required.
