@@ -1,3 +1,4 @@
+pub(crate) mod live_snapshot;
 mod deputy_evaluation;
 mod execution_telemetry;
 #[cfg(test)]
@@ -135,14 +136,15 @@ fn policy_snapshot() -> Arc<SelectionPolicy> { POLICY.load_full() }
 pub fn status_json() -> String {
     let t = telemetry().snapshot();
     let (version, p) = versioned_policy_snapshot();
+    let (ready, generation, nodes, edges) = live_snapshot::status();
     format!(
         concat!(
-            "{{\"live_routing\":false,\"policy_version\":{},\"leaf_hits\":{},\"stack_hits\":{},",
+            "{{\"live_routing\":false,\"snapshot_ready\":{},\"snapshot_generation\":{},\"snapshot_nodes\":{},\"snapshot_edges\":{},\"policy_version\":{},\"leaf_hits\":{},\"stack_hits\":{},",
             "\"dense_resumes\":{},\"sparse_fallbacks\":{},\"budget_denials\":{},",
             "\"policy\":{{\"max_dense_bytes\":{},\"max_dense_nodes\":{},",
             "\"min_discovered\":{},\"min_scanned\":{}}}}}"
         ),
-        version, t.leaf_hits, t.stack_hits, t.dense_resumes, t.sparse_fallbacks,
+        ready, generation, nodes, edges, version, t.leaf_hits, t.stack_hits, t.dense_resumes, t.sparse_fallbacks,
         t.budget_denials, p.max_dense_bytes, p.max_dense_nodes,
         p.min_discovered, p.min_scanned
     )

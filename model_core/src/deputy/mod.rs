@@ -14,3 +14,7 @@ mod tests {
         assert_eq!(settings.get_bool("validation_required"), Some(true));
     }
 }
+
+// Explicit internal experiment hooks only. No request handler calls these.
+// Authorization and KB provenance must be verified by the trusted caller.
+pub(crate) use crate::kernel::evidence::live_snapshot::{publish_batch, run_experiment};
