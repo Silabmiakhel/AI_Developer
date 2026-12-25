@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod resource_ledger;
+#[cfg(test)]
 mod workspace_accounting;
 #[cfg(test)]
 mod memory_accounting;
