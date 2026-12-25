@@ -28,7 +28,7 @@ fn fixture(n:usize,r:usize,f:usize)->(Vec<Vec<NodeId>>,NodeId){
     }
     // Incoming dependency from outside the closure.
     if r<n{a[map(r)].push(id(map(r-1)));}
-    for row in &mut a{row.sort_unstable();row.dedup();}
+    for row in &mut a{row.sort_unstable_by_key(|id|id.index());row.dedup();}
     (a,id(map(0)))
 }
 fn closure(a:&[Vec<NodeId>],root:NodeId)->Vec<bool>{
