@@ -1,6 +1,6 @@
 //! Initial Deputy policy configuration. No training engine is enabled.
 pub fn settings_json() -> String {
-    r#"{"ok":true,"settings":{"enabled":false,"automatic_learning":false,"weight_training":false,"teacher_authorization_required":true,"kb_evidence_required":true,"validation_required":true,"approval_required":true,"persistent_memory_ready":false,"status":"not_configured"}}"#.to_owned()
+    format!(r#"{{"ok":true,"settings":{{"enabled":false,"automatic_learning":false,"weight_training":false,"teacher_authorization_required":true,"kb_evidence_required":true,"validation_required":true,"approval_required":true,"persistent_memory_ready":false,"status":"not_configured"}},"evidence_cycles":{}}}"#, status_json())
 }
 
 #[cfg(test)]
@@ -17,4 +17,83 @@ mod tests {
 
 // Explicit internal experiment hooks only. No request handler calls these.
 // Authorization and KB provenance must be verified by the trusted caller.
-pub(crate) use crate::kernel::evidence::live_snapshot::{publish_batch, run_experiment};
+use crate::kernel::evidence::live_snapshot::{publish_batch, run_experiment, validate_experiment_bounds, ExperimentReport};
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+static COMPLETED: AtomicU64 = AtomicU64::new(0);
+static FAILED: AtomicU64 = AtomicU64::new(0);
+static REJECTED: AtomicU64 = AtomicU64::new(0);
+static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+static FALLBACKS: AtomicU64 = AtomicU64::new(0);
+static DENIALS: AtomicU64 = AtomicU64::new(0);
+static EXPERIMENT_US: AtomicU64 = AtomicU64::new(0);
+
+fn add(counter: &AtomicU64, n: u64) {
+    let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_add(n)));
+}
+
+/// Attestations supplied by the trusted internal caller, not user request flags.
+/// This hook does not independently authenticate or verify KB provenance.
+pub(crate) struct CycleApproval {
+    pub teacher_authorized: bool,
+    pub kb_evidence_verified: bool,
+    pub validation_approved: bool,
+    pub experiment_approved: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct CycleReport {
+    pub experiment: ExperimentReport,
+    pub publication_us: u64,
+    pub experiment_us: u64,
+}
+
+fn micros(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+/// Explicit experiment only. Never called by ordinary user routing.
+/// Relations are supplied by the verified KB caller, not inferred from text here.
+/// Publication can succeed even if a subsequent experiment fails or is superseded.
+pub(crate) fn run_governed_evidence_cycle(
+    approval: &CycleApproval, expected_generation: u64, names: &[&str],
+    relations: &[(&str, &str)], roots: &[usize], limit: usize,
+) -> Result<CycleReport, &'static str> {
+    if !(approval.teacher_authorized && approval.kb_evidence_verified
+        && approval.validation_approved && approval.experiment_approved) {
+        add(&REJECTED, 1);
+        return Err("evidence cycle not approved");
+    }
+    let result = (|| {
+        validate_experiment_bounds(names.len(), roots, limit)?;
+        let start = Instant::now();
+        let generation = publish_batch(true, expected_generation, names, relations)?;
+        let publication_us = micros(start);
+        let start = Instant::now();
+        let experiment = run_experiment(true, generation, roots, limit)?;
+        let experiment_us = micros(start);
+        Ok(CycleReport { experiment, publication_us, experiment_us })
+    })();
+    match &result {
+        Ok(report) => {
+            add(&ATTEMPTS, report.experiment.attempts);
+            add(&FALLBACKS, report.experiment.sparse_fallbacks);
+            add(&DENIALS, report.experiment.budget_denials);
+            add(&EXPERIMENT_US, report.experiment_us);
+            add(&COMPLETED, 1);
+        }
+        Err(_) => add(&FAILED, 1),
+    }
+    result
+}
+
+/// Observational counters, not a transactional snapshot.
+pub fn status_json() -> String {
+    format!(r#"{{"automatic_learning":false,"completed":{},"failed":{},"rejected":{},"attempts":{},"sparse_fallbacks":{},"budget_denials":{},"experiment_total_us":{}}}"#,
+        COMPLETED.load(Ordering::Relaxed), FAILED.load(Ordering::Relaxed),
+        REJECTED.load(Ordering::Relaxed), ATTEMPTS.load(Ordering::Relaxed),
+        FALLBACKS.load(Ordering::Relaxed), DENIALS.load(Ordering::Relaxed),
+        EXPERIMENT_US.load(Ordering::Relaxed))
+}

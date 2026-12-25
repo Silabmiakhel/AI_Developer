@@ -67,9 +67,7 @@ impl Holder {
     fn run(&self, generation: u64, roots: &[usize], limit: usize) -> Result<ExperimentReport, &'static str> {
         let snapshot = self.snapshot.load_full().ok_or("snapshot not ready")?;
         if snapshot.generation != generation { return Err("stale snapshot generation"); }
-        if roots.is_empty() || roots.len() > 1024 || limit == 0 || limit > MAX_NODES {
-            return Err("invalid experiment bounds");
-        }
+        validate_experiment_bounds(snapshot.graph.node_count(), roots, limit)?;
         let ids = roots.iter().map(|&i| {
             if i >= snapshot.graph.node_count() { return Err("unknown root"); }
             NodeId::from_index(i)
@@ -80,6 +78,14 @@ impl Holder {
             sparse_fallbacks: result.sparse_fallbacks, budget_denials: result.budget_denials,
             candidate: result.candidate })
     }
+}
+
+pub(crate) fn validate_experiment_bounds(nodes: usize, roots: &[usize], limit: usize) -> Result<(), &'static str> {
+    if roots.is_empty() || roots.len() > 1024 || limit == 0 || limit > MAX_NODES {
+        return Err("invalid experiment bounds");
+    }
+    if roots.iter().any(|&i| i >= nodes) { return Err("unknown root"); }
+    Ok(())
 }
 
 // Dense root indices follow the supplied unique names' registration order.
@@ -145,5 +151,42 @@ mod tests {
         assert!(tiny.snapshot.load_full().is_none());
         assert!(publish_batch(false, 0, &["a"], &[]).is_err());
         assert!(run_experiment(false, 1, &[0], 1).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cycle_contract {
+    use super::*;
+    use crate::deputy::{CycleApproval, run_governed_evidence_cycle};
+    use crate::kernel::evidence::{live_status_tests::TEST_POLICY, versioned_policy_snapshot};
+    #[test]
+    fn governed_cycle_contract() {
+        let _guard = TEST_POLICY.lock().unwrap();
+        let before = status();
+        let policy = versioned_policy_snapshot().0;
+        let mut approval = CycleApproval { teacher_authorized: true, kb_evidence_verified: false,
+            validation_approved: true, experiment_approved: true };
+        let names = ["book:a", "book:b", "book:c"];
+        let relations = [("book:a", "book:b"), ("book:b", "book:c")];
+        assert!(run_governed_evidence_cycle(&approval, before.1, &names, &relations, &[0], 3).is_err());
+        assert_eq!(status(), before);
+        approval.kb_evidence_verified = true;
+        assert!(run_governed_evidence_cycle(&approval, before.1, &names, &relations, &[3], 3).is_err());
+        assert_eq!(status(), before);
+        let report = run_governed_evidence_cycle(&approval, before.1, &names, &relations, &[0], 3).unwrap();
+        assert_eq!(report.experiment.snapshot_generation, before.1 + 1);
+        assert_eq!(report.experiment.base_policy_version, policy);
+        assert_eq!(report.experiment.attempts, 2);
+        assert_eq!(status(), (true, before.1 + 1, 3, 2));
+        assert_eq!(versioned_policy_snapshot().0, policy);
+        let json = crate::json::Json::parse(&crate::deputy::settings_json()).unwrap();
+        let cycles = json.get("evidence_cycles").unwrap();
+        assert_eq!(cycles.get_u64("completed"), Some(1));
+        assert_eq!(cycles.get_u64("failed"), Some(1));
+        assert_eq!(cycles.get_u64("rejected"), Some(1));
+        assert_eq!(cycles.get_u64("attempts"), Some(2));
+        assert_eq!(cycles.get_bool("automatic_learning"), Some(false));
+        // Restore empty initial holder for other tests; no production reset API.
+        HOLDER.snapshot.store(None);
     }
 }
