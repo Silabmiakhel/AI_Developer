@@ -987,6 +987,64 @@ mod opt08_2_mysql_integration {
         fixture.verify_cleanup().expect("Database cleanup verification failed");
         println!("[OPT-08.2] ALL CONTRACT CHECKS PASSED");
     }
+    #[test]
+    #[ignore = "Requires live MySQL and temporary database writes; run alone"]
+    fn opt08_4_live_mysql_deputy_kb_multi_cycle() {
+        use crate::deputy::run_kb_multi_cycle;
+        let db = Mysql::new().expect("MySQL connection failed");
+        let mut a = TestFixture::new(&db);
+        let mut b = TestFixture::new(&db);
+        for f in [&a,&b] {
+            println!("[OPT-08.4] book_id={} approval_id={} chapter_id={} section_id={} chunk_id={}",
+                f.book_id,f.approval_id,f.chapter_id,f.section_id,f.chunk_id);
+        }
+        a.seed().unwrap();
+        b.seed().unwrap();
+        let approval = CycleApproval { teacher_authorized:true,kb_evidence_verified:true,
+            validation_approved:true,experiment_approved:true };
+        let status = || crate::json::Json::parse(&crate::kernel::evidence::status_json()).unwrap();
+        let generation = status().get_u64("snapshot_generation").unwrap();
+        let policy = status().get_u64("policy_version").unwrap();
+        let selections = [(a.book_id.as_str(),a.approval_id.as_str()),(b.book_id.as_str(),b.approval_id.as_str())];
+        let approve = |f: &TestFixture<'_>| {
+            db.conn().unwrap().exec_drop(
+                "UPDATE fast_aq_entries SET status='approved',approved_by='OPT-08.4-TEST',approved_at=CURRENT_TIMESTAMP WHERE id=?",
+                (&f.approval_id,)).unwrap();
+        };
+        approve(&a);
+        assert!(db.deputy_kb_rows_multi(&selections).is_err());
+        assert!(run_kb_multi_cycle(&db,&approval,generation,&selections,16).is_err());
+        assert_eq!(status().get_u64("snapshot_generation"),Some(generation));
+        approve(&b);
+        let swapped = [(a.book_id.as_str(),b.approval_id.as_str()),(b.book_id.as_str(),a.approval_id.as_str())];
+        assert!(db.deputy_kb_rows_multi(&swapped).is_err());
+        let batches = db.deputy_kb_rows_multi(&selections).unwrap();
+        assert_eq!(batches.len(),2);
+        for ((book,rows),f) in batches.iter().zip([&a,&b]) {
+            assert_eq!(book,&f.book_id);
+            assert_eq!(rows.len(),4);
+            let (names,edges) = kb_graph(book,rows).unwrap();
+            assert_eq!(names.len(),4);
+            assert_eq!(edges,vec![(0,1),(1,2),(2,3)]);
+        }
+        let report = run_kb_multi_cycle(&db,&approval,generation,&selections,16).unwrap();
+        assert_eq!(report.experiment.snapshot_generation,generation+1);
+        assert_eq!(report.experiment.base_policy_version,policy);
+        assert_eq!(report.experiment.attempts,4);
+        assert_eq!(report.experiment.budget_denials,0);
+        let after = status();
+        assert_eq!(after.get_u64("snapshot_nodes"),Some(8));
+        assert_eq!(after.get_u64("snapshot_edges"),Some(6));
+        assert_eq!(after.get_u64("policy_version"),Some(policy));
+        assert_eq!(after.get_bool("live_routing"),Some(false));
+        println!("[PASS] Two-book cycle; publication={} us; experiment={} us",report.publication_us,report.experiment_us);
+        // Both guards retain independent cleanup ownership on failure.
+        a.cleanup().unwrap();
+        b.cleanup().unwrap();
+        a.verify_cleanup().unwrap();
+        b.verify_cleanup().unwrap();
+        println!("[OPT-08.4] ALL CONTRACT CHECKS PASSED");
+    }
 }
 
 impl Mysql {

@@ -150,15 +150,8 @@ pub(crate) fn deputy_route_with_db(method: &str, path: &str, body: &[u8], header
     if (method, path) == ("GET", "/deputy/settings") {
         return Some(response("200 OK", crate::deputy::settings_json()));
     }
-    if method != "POST" || !matches!(path,"/deputy/evidence-cycle"|"/deputy/kb-cycle") { return None; }
-    let mut auth = headers.lines().skip(1).filter_map(|line| {
-        let (key, value) = line.split_once(':')?;
-        key.eq_ignore_ascii_case("authorization").then_some(value.trim())
-    });
-    let token = auth.next().and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
-    let matches = token.len() == secret.len() && token.bytes().zip(secret.bytes())
-        .fold(0u8, |diff, (a,b)| diff | (a ^ b)) == 0;
-    if !loopback || secret.len() < 32 || !matches || auth.next().is_some() {
+    if method != "POST" || !matches!(path,"/deputy/evidence-cycle"|"/deputy/kb-cycle"|"/deputy/kb-multi-cycle") { return None; }
+    if !authorize_admin_loopback(headers,loopback,secret) {
         return Some(error("403 Forbidden", "Deputy authorization required"));
     }
     if body.len() > 256 * 1024 { return Some(error("400 Bad Request", "Cycle body too large")); }
@@ -194,6 +187,26 @@ pub(crate) fn deputy_route_with_db(method: &str, path: &str, body: &[u8], header
     fn integer(v: &crate::json::Json) -> Option<u64> {
         v.as_f64().filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= 9007199254740991.0).map(|n| n as u64)
     }
+    if path == "/deputy/kb-multi-cycle" {
+        let parsed = (|| {
+            let generation = integer(root.get("expected_generation")?)?;
+            let limit = usize::try_from(integer(root.get("limit")?)?).ok()?;
+            let items = root.get_array("selections")?;
+            if items.is_empty() || items.len()>1024 { return None; }
+            let selections = items.iter().map(|v| Some((v.get_str("book_id")?,v.get_str("approval_id")?)))
+                .collect::<Option<Vec<_>>>()?;
+            crate::deputy::validate_kb_selections(&selections).ok()?;
+            Some((generation,limit,selections))
+        })();
+        let Some((generation,limit,selections)) = parsed else {
+            return Some(error("400 Bad Request","Invalid multi-book cycle fields"));
+        };
+        let Some(db) = db else { return Some(error("503 Service Unavailable","KB unavailable")); };
+        return Some(match crate::deputy::run_kb_multi_cycle(db,&approval,generation,&selections,limit) {
+            Ok(r) => response("200 OK",r.to_json()),
+            Err(_) => error("400 Bad Request","KB batch rejected or unavailable"),
+        });
+    }
     if path == "/deputy/kb-cycle" {
         let parsed = (|| Some((integer(root.get("expected_generation")?)?,
             usize::try_from(integer(root.get("limit")?)?).ok()?,
@@ -226,4 +239,15 @@ pub(crate) fn deputy_route_with_db(method: &str, path: &str, body: &[u8], header
         Ok(r) => response("200 OK", r.to_json()),
         Err(_) => error("400 Bad Request", "Cycle failed or snapshot generation stale"),
     })
+}
+
+fn authorize_admin_loopback(headers: &str, loopback: bool, secret: &str) -> bool {
+    let mut auth = headers.lines().skip(1).filter_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case("authorization").then_some(value.trim())
+    });
+    let token = auth.next().and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    let matches = token.len() == secret.len() && token.bytes().zip(secret.bytes())
+        .fold(0u8, |diff, (a,b)| diff | (a ^ b)) == 0;
+    loopback && secret.len() >= 32 && matches && auth.next().is_none()
 }
