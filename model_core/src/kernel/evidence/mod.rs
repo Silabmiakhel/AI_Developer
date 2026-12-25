@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod resource_benchmark;
+#[cfg(test)]
 mod resource_validation;
 #[cfg(test)]
 mod generation_accounting;
