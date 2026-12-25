@@ -1,0 +1,9 @@
+[package]
+name = "madar-pdf-oxide-probe"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+pdf_oxide = "=0.3.69"
