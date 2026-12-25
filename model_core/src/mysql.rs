@@ -1890,3 +1890,37 @@ fn opt14_1_live_mysql_hybrid_fulltext_retrieval(){
     for id in [&a,&b,&c]{let n:Option<u64>=db.conn().unwrap().exec_first("SELECT COUNT(*) FROM knowledge_chunks WHERE id=?",(id,)).unwrap();assert_eq!(n,Some(0));}
     println!("[PASS] OPT14 hybrid FULLTEXT retrieval; [CLEANUP PASS]");
 }
+
+#[test]
+#[ignore = "Requires live MySQL and temporary database writes; run alone"]
+fn opt14_2_live_faiss_mysql_hybrid_search(){
+    use crate::retrieval::{RetrievalQuery,SemanticCandidateRetriever};
+    let db=Mysql::new().unwrap();db.init_schema().unwrap();db.init_schema().unwrap();
+    let book=simple_uuid();let excluded=simple_uuid();
+    struct Guard<'a>{db:&'a Mysql,ids:Vec<String>}
+    impl Drop for Guard<'_>{fn drop(&mut self){for id in &self.ids{if let Err(e)=self.db.delete_book(id){eprintln!("retrieval cleanup: {}",e);}}}}
+    let guard=Guard{db:&db,ids:vec![book.clone(),excluded.clone()]};
+    let a=simple_uuid();let b=simple_uuid();let c=simple_uuid();
+    let term=format!("madarretrieval{}",book.replace("-",""));
+    let mut conn=db.conn().unwrap();
+    for id in &guard.ids{conn.exec_drop("INSERT INTO knowledge_books (id,title,status,is_active) VALUES (?,?,'indexed',1)",(id,"OPT14 fixture")).unwrap();}
+    for (id,owner,body) in [(&a,&book,term.as_str()),(&b,&book,"unrelated astronomy"),(&c,&excluded,term.as_str())]{
+        conn.exec_drop("INSERT INTO knowledge_chunks (id,book_id,chunk_index,text) VALUES (?,?,0,?)",(id,owner,body)).unwrap();
+    }
+    drop(conn);
+    let mut q=RetrievalQuery{text:term,vector:Some(vec![1.0]),allowed_book_ids:[book.clone()].into_iter().collect(),top_k:50,vector_ranked_chunk_ids:vec![a.clone(),b.clone(),c.clone()]};
+    let mut first=crate::faiss::FaissStore::new(2).unwrap();
+    first.add(&[1.0,0.0,0.0,1.0],&[a.clone(),b.clone()]).unwrap();
+    let mut second=crate::faiss::FaissStore::new(2).unwrap();
+    second.add(&[1.0,0.0],&[c.clone()]).unwrap();
+    q.vector=Some(vec![1.0,0.0]);q.vector_ranked_chunk_ids.clear();
+    let engine=crate::retrieval::FaissMysqlHybridRetriever{db:&db,indexes:vec![(book.clone(),first),(excluded.clone(),second)]};
+    let rows=engine.retrieve_candidates(&q).unwrap();
+    assert_eq!(rows.len(),2);assert_eq!(rows[0].chunk_id,a);assert_eq!(rows[0].score_ppm,1_000_000);
+    assert_eq!(rows[1].chunk_id,b);assert_eq!(rows[1].lexical_rank,None);
+    q.top_k=1;assert_eq!(engine.retrieve_candidates(&q).unwrap().len(),1);
+    db.set_book_active(&book,false).unwrap();assert!(engine.retrieve_candidates(&q).unwrap().is_empty());
+    for id in &guard.ids{db.delete_book(id).unwrap();assert!(db.get_book(id).unwrap().is_none());}
+    for id in [&a,&b,&c]{let n:Option<u64>=db.conn().unwrap().exec_first("SELECT COUNT(*) FROM knowledge_chunks WHERE id=?",(id,)).unwrap();assert_eq!(n,Some(0));}
+    println!("[PASS] OPT14.2 FAISS hybrid FULLTEXT retrieval; [CLEANUP PASS]");
+}

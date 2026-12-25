@@ -89,3 +89,37 @@ fn opt14_1_rrf_and_pluggable_retriever_contract(){
     q.top_k=51;assert!(Mock(true).retrieve_candidates(&q).is_err());
     q.top_k=0;assert!(q.validate().is_err());
 }
+
+/// Each index is scoped to one allowed book. MySQL rechecks current eligibility.
+pub struct FaissMysqlHybridRetriever<'a>{
+    pub db:&'a crate::mysql::Mysql,
+    pub indexes:Vec<(String,crate::faiss::FaissStore)>,
+}
+impl FaissMysqlHybridRetriever<'_>{
+    pub fn vector_hits(&self,q:&RetrievalQuery)->Result<Vec<(String,f32)>,String>{
+        q.validate()?;
+        let Some(vector)=q.vector.as_ref() else{return Ok(vec![]);};
+        let mut hits=BTreeMap::<String,f32>::new();
+        for (book,index) in &self.indexes{
+            if !q.allowed_book_ids.contains(book){continue;}
+            for (id,distance) in index.search(vector,MAX_TOP_K)?{
+                hits.entry(id).and_modify(|old|*old=old.min(distance)).or_insert(distance);
+            }
+        }
+        let mut out:Vec<_>=hits.into_iter().collect();
+        out.sort_by(|a,b|a.1.total_cmp(&b.1).then_with(||a.0.cmp(&b.0)));
+        out.truncate(MAX_TOP_K);Ok(out)
+    }
+    pub fn retrieve_with_distances(&self,q:&RetrievalQuery)->Result<(Vec<RetrievalCandidate>,BTreeMap<String,f32>),String>{
+        let hits=self.vector_hits(q)?;
+        let mut query=q.clone();
+        query.vector_ranked_chunk_ids=hits.iter().map(|(id,_)|id.clone()).collect();
+        let candidates=crate::mysql::MysqlLexicalHybridRetriever{db:self.db}.retrieve_candidates(&query)?;
+        Ok((candidates,hits.into_iter().collect()))
+    }
+}
+impl SemanticCandidateRetriever for FaissMysqlHybridRetriever<'_>{
+    fn retrieve_candidates(&self,q:&RetrievalQuery)->Result<Vec<RetrievalCandidate>,String>{
+        Ok(self.retrieve_with_distances(q)?.0)
+    }
+}

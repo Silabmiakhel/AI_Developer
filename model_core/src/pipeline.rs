@@ -399,6 +399,9 @@ impl Pipeline {
         let s = self.settings.read().unwrap().clone();
         let qvec = self.embed(&[query.to_string()], embedder)?.into_iter().next()
             .ok_or_else(|| "query embedding failed".to_string())?;
+        if uses_hybrid_retrieval(&s.search_method){
+            return self.search_hybrid(query,qvec,&s);
+        }
         let store = self.ensure_global_index()?;
         let candidate_k = (s.top_k * 6).max(30);
         let faiss_hits = store.search(&qvec, candidate_k)?;
@@ -455,6 +458,39 @@ impl Pipeline {
         Ok(hits)
     }
 
+    fn search_hybrid(&self,text:&str,vector:Vec<f32>,s:&KBSettings)->Result<Vec<SearchHit>,String>{
+        use crate::retrieval::{RetrievalQuery,FaissMysqlHybridRetriever};
+        let books=self.db.list_books()?;
+        let allowed=books.iter().filter(|b|b.is_active&&b.status=="indexed").map(|b|b.id.clone()).collect();
+        let q=RetrievalQuery{text:text.to_owned(),vector:Some(vector),allowed_book_ids:allowed,top_k:50,vector_ranked_chunk_ids:vec![]};
+        q.validate()?;
+        let mut indexes=Vec::new();
+        for book in &q.allowed_book_ids{
+            let path=self.book_index_path(book);
+            if !path.exists(){return Err(format!("missing FAISS index for {}",book));}
+            indexes.push((book.clone(),FaissStore::load(&path)?));
+        }
+        let engine=FaissMysqlHybridRetriever{db:&self.db,indexes};
+        let (candidates,distances)=engine.retrieve_with_distances(&q)?;
+        let mut hits=Vec::new();
+        let tokens:std::collections::HashSet<_>=crate::embedding::tokenize(text).into_iter().collect();
+        for c in candidates{
+            let Some(meta)=self.db.get_chunk_by_id(&c.chunk_id)? else{continue;};
+            let Some(book)=self.db.get_book(&c.book_id)? else{continue;};
+            if !book.is_active||book.status!="indexed"||meta.book_id!=book.id{continue;}
+            let distance=distances.get(&c.chunk_id).copied().unwrap_or(2.0);
+            let vector_score=(1.0-distance as f64/2.0).clamp(0.0,1.0);
+            let terms:std::collections::HashSet<_>=crate::embedding::tokenize(&meta.text).into_iter().collect();
+            let lexical_score=if tokens.is_empty(){0.0}else{tokens.intersection(&terms).count() as f64/tokens.len() as f64};
+            // RRF is a rank score, not evidence of relevance. Keep an independent gate.
+            if vector_score<s.min_score&&lexical_score<s.min_score{continue;}
+            hits.push(SearchHit{chunk_id:c.chunk_id,book_id:book.id,title:book.title,author:book.author,
+                score:hybrid_ppm_score(c.score_ppm),vector_score,lexical_score,distance,text:meta.text,
+                chapter:meta.chapter,heading:meta.heading,page_number:meta.page_number});
+        }
+        hits.truncate(s.top_k.min(50));Ok(hits)
+    }
+
     /// Secure deletion: MySQL cascade + FAISS global rebuild + file removal + audit log.
     pub fn delete_book(&self, book_id: &str) -> Result<(), String> {
         let book = self.db.get_book(book_id)?
@@ -509,4 +545,15 @@ impl Pipeline {
         }).collect();
         format!("[{}]", rows.join(","))
     }
+}
+
+fn uses_hybrid_retrieval(method:&str)->bool{method=="hybrid"}
+fn hybrid_ppm_score(ppm:u32)->f64{ppm as f64/1_000_000.0}
+#[test]
+fn opt14_2_hybrid_score_and_method_routing(){
+    assert!(uses_hybrid_retrieval("hybrid"));
+    for method in ["keyword","vector","other"]{assert!(!uses_hybrid_retrieval(method));}
+    assert_eq!(hybrid_ppm_score(0),0.0);
+    assert_eq!(hybrid_ppm_score(500_000),0.5);
+    assert_eq!(hybrid_ppm_score(1_000_000),1.0);
 }
