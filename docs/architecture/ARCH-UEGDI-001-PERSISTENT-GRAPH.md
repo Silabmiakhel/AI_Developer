@@ -251,3 +251,14 @@ Cached build 0.32s; 1 passed, 0 failed, 114 filtered, 5.12s. All 30 timing rows 
 16,mixed,mutex,320000,32145700,35726700,379221,2820779
 ```
 Atomic wins 15/15 P50, 12/15 P95 (deny at 4/8/16 threads loses). Across separate runs 28/29 available P50 pairs favor atomic. Retain experimental atomic ledger; no universal superiority, mixed unequal successful work, no individual latency inference. No rerun needed for timing analysis. H.1 complete; H.2 generation accounting overhead remains.
+
+### OPT-06.H.2 — BENCH-UEGDI-043 partial report
+Revision f8b2046; release compile 12.24s; 1 passed, 0 failed, 115 filtered, 0.89s, exit 0. Four of eight rows visible:
+```csv
+retained,engine,iterations,p50_batch_ns,p95_batch_ns
+0,accounted,20000,3701800,4029500
+8,accounted,20000,4734800,10872500
+64,plain,20000,4173500,7826600
+64,accounted,20000,4613400,6804300
+```
+64 retained: accounted P50 overhead 10.54%, batch-normalized difference 21.99 ns/cycle; P95 13.06% lower, not proof of general tail improvement. Missing 0/plain, 1/plain, 1/accounted, 8/plain. Single-thread synthetic u64 lifecycle, not graph construction or concurrent reader throughput. H.2 remains open pending complete output; capture separate rerun to file rather than merge samples.
