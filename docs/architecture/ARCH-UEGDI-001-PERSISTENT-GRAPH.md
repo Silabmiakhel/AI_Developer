@@ -410,3 +410,7 @@ User-reported release checks and regressions: 3a196a7 2.33 s / 131 passed (0.64 
 
 #### OPT-08.2 live MySQL acceptance / multi-book internal extraction
 User-reported live MySQL contract on 0508511 passed (0.08 s): publication 146 us, experiment 29 us, total cycle 7533 us; cleanup verified across all five fixture tables. Multi-book internal API accepts explicit (book ID, approval ID) pairs, at most 1024 distinct books, cumulative node/edge bounds, per-book validation and disjoint forest with one experiment root per book. No cross-book semantic edges or automatic policy application. Each SQL read has its own statement snapshot, not a batch-wide transaction; source memory is not a process RAM cap. Existing HTTP routes unchanged. Multi-book fixture regression and live database validation pending.
+
+
+#### OPT-08.4 live multi-book acceptance / OPT-09.1 Django bridge
+User-reported live MySQL contract on 8780e09 passed (0.10 s, exit 0), publication 77 us, experiment 18 us; cleanup verified in all five fixture tables for both books. OPT-09.1 adds a staff/active-superuser-only Django JSON bridge at /api/deputy/admin/ (GET settings; POST explicitly approved single or multi-book cycle). CSRF protection, fixed loopback upstream, no redirects or environment proxies, server-only MADAR_DEPUTY_ADMIN_TOKEN, bounded request and response. Existing Deputy page also requires staff access. Operator attestations remain explicit, not independent scholarly verification. Rust unchanged; Django tests and live bridge validation pending.

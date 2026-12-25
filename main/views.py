@@ -97,6 +97,8 @@ def index(request):
     if page == 'fast-aq':
         return _fast_aq_page(request)
     if page == 'deputy':
+        if not (request.user.is_authenticated and request.user.is_active and (request.user.is_staff or request.user.is_superuser)):
+            return JsonResponse({'ok': False, 'error': 'Staff access required'}, status=403)
         tabs = [('general', 'General'), ('teachers', 'Teachers'), ('learning', 'Learning'),
                 ('memory', 'Memory'), ('capabilities', 'Capabilities'),
                 ('evaluation', 'Evaluation'), ('governance', 'Governance')]

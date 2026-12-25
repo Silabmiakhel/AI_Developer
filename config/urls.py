@@ -1,5 +1,6 @@
 ﻿from django.contrib import admin
 from django.urls import path
+from main.deputy_views import deputy_admin
 
 from main.views import (
     api_chat,
@@ -20,6 +21,7 @@ from main.views import (
 )
 
 urlpatterns = [
+    path('api/deputy/admin/', deputy_admin, name='deputy_admin'),
     path('', index, name='home'),
     path('api/chat/', api_chat, name='api_chat'),
     path('api/model-status/', api_model_status, name='api_model_status'),
