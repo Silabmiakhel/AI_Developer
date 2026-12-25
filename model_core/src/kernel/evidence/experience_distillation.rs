@@ -22,6 +22,7 @@ impl ExperienceVerdict {
 #[derive(Debug,PartialEq,Eq)]
 pub(crate) struct DistilledExperience {
     pub experience_id:EvidenceIdentity,
+    pub target_claim:EvidenceIdentity,
     pub verdict:ExperienceVerdict,
     pub confidence_ppm:u32,
     pub depth:usize,
@@ -80,7 +81,7 @@ pub(crate) fn distill_teacher_traces(books:Vec<ApprovedBook>,threshold_ppm:u32,
         }
         let experience_id=EvidenceIdentity::derive("teacher-experience-v1",&receipt.derivation_digest.to_hex(),&canonical);
         let (verdict,confidence_ppm)=classify(r);
-        out.push(DistilledExperience{experience_id,verdict,confidence_ppm,depth:r.depth,
+        out.push(DistilledExperience{experience_id,target_claim:t.dependent,verdict,confidence_ppm,depth:r.depth,
             min_supporting_books:r.min_supporting_books,root_evidence:r.root_evidence,
             contested_ancestors:r.contested_ancestors,teacher_model:t.teacher_model.clone(),
             teacher_version:t.teacher_version.clone(),trace_id:t.trace_id.clone(),derivation_digest:receipt.derivation_digest});

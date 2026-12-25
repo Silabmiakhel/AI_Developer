@@ -83,7 +83,9 @@ pub(crate) fn typed_synthesis_report_json(graph:&TypedGraph)->Result<String,&'st
             r.depth,r.min_supporting_books,r.root_evidence,r.contested_ancestors,status).map_err(|_|"report serialization failed")?;
         if out.len()>MAX_JSON-2 { return Err("typed report byte budget"); }
     }
-    out.push_str("]}");
+    out.push_str("],\"skill_library\":");
+    out.push_str(&governed_skill_library_json(&[],&[])?);
+    out.push('}');
     if out.len()>MAX_JSON { return Err("typed report byte budget"); }
     Ok(out)
 }
@@ -136,7 +138,7 @@ pub(crate) fn teacher_distillation_report_json(experiences:&[crate::kernel::evid
 fn teacher_report_contract() {
     use crate::kernel::evidence::{experience_distillation::{DistilledExperience,ExperienceVerdict},identity::EvidenceIdentity};
     let id=EvidenceIdentity::derive("test","teacher","experience");
-    let r=DistilledExperience{experience_id:id,derivation_digest:id,verdict:ExperienceVerdict::Distilled,
+    let r=DistilledExperience{experience_id:id,target_claim:id,derivation_digest:id,verdict:ExperienceVerdict::Distilled,
         confidence_ppm:250000,depth:1,min_supporting_books:1,root_evidence:2,contested_ancestors:0,
         teacher_model:"m".into(),teacher_version:"1".into(),trace_id:"t".into()};
     let out=teacher_distillation_report_json(&[r]).unwrap();
@@ -144,4 +146,55 @@ fn teacher_report_contract() {
     assert_eq!(json.get_bool("automatic_learning"),Some(false));
     assert!(json.get("experiences").is_some());
     assert!(out.contains(r#""distilled":1,"quarantined_contested":0,"rejected_unsupported":0"#));
+}
+
+pub(crate) fn governed_skill_library_json(experiences:&[crate::kernel::evidence::experience_distillation::DistilledExperience],
+    trace_premises:&[(crate::kernel::evidence::identity::EvidenceIdentity,Vec<crate::kernel::evidence::identity::EvidenceIdentity>)])
+    ->Result<String,&'static str> {
+    use std::fmt::Write;
+    use crate::kernel::evidence::skill_synthesis::synthesize_governed_skills;
+    const MAX_JSON:usize=256*1024;
+    let (calibrations,skills)=synthesize_governed_skills(experiences,trace_premises)?;
+    let mut out=String::from(r#"{"ok":true,"automatic_learning":false,"skill_execution":false,"teacher_calibrations":["#);
+    for (i,c) in calibrations.iter().enumerate() {
+        if i!=0 {out.push(',');}
+        write!(&mut out,r#"{{"teacher_model":{},"teacher_version":{},"distilled_count":{},"contested_count":{},"unsupported_count":{},"reliability_ppm":{}}}"#,
+            crate::json::json_string(&c.teacher_model),crate::json::json_string(&c.teacher_version),
+            c.distilled_count,c.contested_count,c.unsupported_count,c.reliability_ppm).map_err(|_|"skill report serialization")?;
+        if out.len()>MAX_JSON-2 {return Err("skill report byte budget");}
+    }
+    out.push_str(r#"],"skills":["#);
+    for (i,s) in skills.iter().enumerate() {
+        if i!=0 {out.push(',');}
+        write!(&mut out,r#"{{"skill_id":"{}","target_claim":"{}","required_premises":["#,s.skill_id.to_hex(),s.target_claim.to_hex()).map_err(|_|"skill report serialization")?;
+        for (j,id) in s.required_premises.iter().enumerate() {
+            if j!=0 {out.push(',');}
+            write!(&mut out,r#""{}""#,id.to_hex()).map_err(|_|"skill report serialization")?;
+            if out.len()>MAX_JSON-2 {return Err("skill report byte budget");}
+        }
+        out.push_str(r#"],"supporting_experiences":["#);
+        for (j,id) in s.supporting_experiences.iter().enumerate() {
+            if j!=0 {out.push(',');}
+            write!(&mut out,r#""{}""#,id.to_hex()).map_err(|_|"skill report serialization")?;
+            if out.len()>MAX_JSON-2 {return Err("skill report byte budget");}
+        }
+        write!(&mut out,r#"],"skill_confidence_ppm":{},"min_supporting_books":{},"depth":{}}}"#,s.skill_confidence_ppm,s.min_supporting_books,s.depth).map_err(|_|"skill report serialization")?;
+        if out.len()>MAX_JSON-2 {return Err("skill report byte budget");}
+    }
+    out.push_str("]}");
+    if out.len()>MAX_JSON {return Err("skill report byte budget");}
+    Ok(out)
+}
+#[cfg(test)]
+#[test]
+fn governed_skill_json_contract() {
+    use crate::kernel::evidence::{skill_synthesis::tests::fixture,experience_distillation::ExperienceVerdict};
+    let (e,p)=fixture(1,ExperienceVerdict::Distilled);
+    let out=governed_skill_library_json(&[e],&[p]).unwrap();
+    let j=crate::json::Json::parse(&out).unwrap();
+    assert_eq!(j.get_bool("automatic_learning"),Some(false));
+    assert_eq!(j.get_bool("skill_execution"),Some(false));
+    assert!(j.get("teacher_calibrations").is_some() && j.get("skills").is_some());
+    assert!(out.contains(r#""reliability_ppm":400000"#));
+    assert!(out.contains(r#""skill_confidence_ppm":200000"#));
 }

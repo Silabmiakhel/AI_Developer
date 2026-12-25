@@ -1,3 +1,4 @@
+pub(crate) mod skill_synthesis;
 pub(crate) mod experience_distillation;
 pub(crate) mod typed_synthesis;
 pub(crate) mod live_snapshot;
