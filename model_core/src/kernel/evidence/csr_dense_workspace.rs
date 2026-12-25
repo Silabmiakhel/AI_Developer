@@ -1,5 +1,5 @@
 //! Experimental dense workspace; all IDs are snapshot-local.
-use super::{csr_storage::CsrStorage, interning::NodeId};
+use super::{csr_storage::CsrStorage, interning::NodeId, workspace_accounting::{dense_bfs_memory,dense_order_memory}};
 
 fn zeroed<T: Copy>(n: usize, value: T) -> Result<Vec<T>, &'static str> {
     let mut v=Vec::new();
@@ -26,9 +26,7 @@ impl CsrStorage {
         let cap=limit.min(self.node_count());
         if cap==0 { return Err("visit limit"); }
         let words=self.node_count()/64+usize::from(self.node_count()%64!=0);
-        let bytes=words.checked_mul(8).and_then(|b|
-            cap.checked_mul(std::mem::size_of::<NodeId>()).and_then(|q| b.checked_add(q)))
-            .ok_or("workspace overflow")?;
+        let bytes=dense_bfs_memory(self.node_count(),limit)?.admission_bytes;
         if bytes>budget { return Err("workspace budget"); }
         let mut bits=zeroed(words,0u64)?;
         let mut queue=Vec::new();
@@ -54,11 +52,9 @@ impl CsrStorage {
     pub(super) fn impact_order_dense(&self, root: NodeId, limit: usize, budget: usize)
         -> Result<Vec<NodeId>, &'static str>
     {
-        let cap=limit.min(self.node_count());
-        let extra=self.node_count().checked_mul(std::mem::size_of::<usize>())
-            .and_then(|b| cap.checked_mul(std::mem::size_of::<NodeId>())
-                .and_then(|q| b.checked_add(q))).ok_or("workspace overflow")?;
-        let remaining=budget.checked_sub(extra).ok_or("workspace budget")?;
+        let memory=dense_order_memory(self.node_count(),limit)?;
+        if memory.admission_bytes>budget { return Err("workspace budget"); }
+        let remaining=memory.bfs_phase_bytes;
         let affected=self.affected_dense(root,limit,remaining)?;
         let mut degree=zeroed(self.node_count(),usize::MAX)?;
         for &id in &affected { degree[id.index()]=0; }
