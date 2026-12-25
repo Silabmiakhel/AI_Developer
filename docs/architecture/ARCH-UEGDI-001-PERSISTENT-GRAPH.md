@@ -273,3 +273,18 @@ Cached build 0.29s; 1 passed, 0 failed, 115 filtered, 0.72s, exit 0. PowerShell 
 64,accounted,20000,4076800,4442000
 ```
 P50 overhead 8 retained: 4.31%, 7.45 ns/cycle; 64 retained: 5.78%, 11.14 ns/cycle. Missing both zero-retained rows and one-retained plain row. Keep runs separate. Request existing raw file attachment, not another rerun. H.2 remains open.
+
+### BENCH-UEGDI-043 — complete second-run source file
+Original generation_benchmark_result.txt confirms all eight rows; same second run, not a third run. Cached build 0.29s; 1 passed, 0 failed, 115 filtered, 0.72s; exit 0 reported previously.
+```csv
+retained,engine,iterations,p50_batch_ns,p95_batch_ns
+0,plain,20000,3584700,4092200
+0,accounted,20000,3762100,4101000
+1,plain,20000,3209000,3781800
+1,accounted,20000,3585600,3991600
+8,plain,20000,3455800,4267000
+8,accounted,20000,3604800,4043400
+64,plain,20000,3854000,4241300
+64,accounted,20000,4076800,4442000
+```
+P50 overhead 4.95%, 11.74%, 4.31%, 5.78%; normalized differences 8.87,18.83,7.45,11.14 ns/cycle. P95 improves only at retain=8. Retain experimental generation RAII accounting. Synthetic single-thread lifecycle only; not individual latency, concurrent reader throughput, graph construction or hard RAM accounting. H.2 complete; OPT-06.I final scientific validation next.
