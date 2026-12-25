@@ -288,3 +288,19 @@ retained,engine,iterations,p50_batch_ns,p95_batch_ns
 64,accounted,20000,4076800,4442000
 ```
 P50 overhead 4.95%, 11.74%, 4.31%, 5.78%; normalized differences 8.87,18.83,7.45,11.14 ns/cycle. P95 improves only at retain=8. Retain experimental generation RAII accounting. Synthetic single-thread lifecycle only; not individual latency, concurrent reader throughput, graph construction or hard RAM accounting. H.2 complete; OPT-06.I final scientific validation next.
+
+### OPT-06.I — DECISION-UEGDI-044 / final validation gate
+Source review at e1caf8a: memory_accounting.rs, workspace_accounting.rs, resource_ledger.rs, generation_accounting.rs, evidence/mod.rs. All accounting prototypes remain cfg(test). No production settings or dependency changes.
+| Function | Contract | Evidence |
+|---|---|---|
+| FN-UEGDI-057 | Native logical bytes and separate capacity proxies | TEST-040 |
+| FN-UEGDI-058 | Checked CSR array payload | TEST-040 |
+| FN-UEGDI-059 | Dense BFS logical workspace | TEST-040 |
+| FN-UEGDI-060 | Dense Kahn phase peak and conservative admission | TEST-040 |
+| FN-UEGDI-061 | Checked atomic weighted admission | TEST-041, BENCH-042 |
+| FN-UEGDI-062 | Owned non-cloneable RAII lease | TEST-041, BENCH-042 |
+| FN-UEGDI-063 | Reserve before build; payload drops before lease | TEST-041, BENCH-043 |
+Technology registry entries (local identifiers): TECH-UEGDI-006 AtomicUsize checked try_update / AcqRel; TECH-UEGDI-007 Arc and Drop owned lifetime; TECH-UEGDI-008 ArcSwap existing dependency, experimental publication; TECH-UEGDI-009 checked size arithmetic. Official reference links for verification (not independently retrieved): https://doc.rust-lang.org/std/sync/atomic/struct.AtomicUsize.html ; https://doc.rust-lang.org/std/sync/struct.Arc.html ; https://doc.rust-lang.org/reference/destructors.html ; https://docs.rs/arc-swap/ ; https://doc.rust-lang.org/std/primitive.usize.html .
+Rules (proposed integration gates, not claims of enforcement): RULE-UEGDI-017 distinguish logical payload, capacity proxy, actual allocation and RSS; do not sum overlapping metrics. RULE-UEGDI-018 reserve before allocation, checked arithmetic, reject on insufficient budget; all live generations and concurrent workspace share a ledger. RULE-UEGDI-019 lease must follow actual owned payload and retained outputs; no unaccounted clone/escape, builder scratch or independent shared allocation. RULE-UEGDI-020 validate identity/kinds/adjacency/version together before publication, prevent stale writer replacement, retain old generation on failed build. RULE-UEGDI-021 report denial and resource metrics without treating them as coherent multi-counter snapshots; no hard RSS claim.
+Known gaps: generic builder trusts caller estimate, Arc allocation itself not fallible here, zero-byte leases allowed, leaked/forgotten leases retain accounting, panic-abort not recoverable, sparse/mutable scratch and allocator overhead unaccounted, no actual generation identity binding or monotonic publication, no shared production ledger. Future integration must account mutable graph, old/new snapshots, metadata, conversion, scratch, output leases and headroom. Admin settings must expose budget, reserved bytes, denials, generation count, RSS separately, and validation state; not expose a nonfunctional control now. Benchmark 042 favors atomic P50 28/29 available pairs, denial contention tails vary. Benchmark 043 complete second run adds 7.45–18.83 ns per batch-normalized synthetic cycle. No production SLA inferred.
+Final gate TEST-UEGDI-044 pending: current main all-target check and release evidence suite, expected 77 passed, 0 failed, 12 ignored, 27 filtered if unchanged. No benchmark rerun required. On success close OPT-06 experimental scope only; OPT-07 selection calibration next. Production integration gates remain mandatory.
