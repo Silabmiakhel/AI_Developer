@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod execution_admission;
+#[cfg(test)]
 mod execution_selector;
 #[cfg(test)]
 mod execution_cost;
