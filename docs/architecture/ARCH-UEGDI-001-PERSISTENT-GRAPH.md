@@ -215,3 +215,39 @@ User release compile 12.67s; benchmark 1 passed, 0 failed, 114 filtered, 5.24s, 
 16,mixed,mutex,320000,31659900,36104000,386834,2813166
 ```
 Atomic lower P50 in 13/14 available pairs; 8-thread deny regression 13.88% relative to mutex. Cause not isolated. Mixed acceptance counts differ, so not equal successful work. One run, batch timings include barrier/scheduling, not individual latency. No generation overhead measured yet. H remains open; recover missing pair or record separate complete rerun.
+
+### BENCH-UEGDI-042 second run
+Cached build 0.32s; 1 passed, 0 failed, 114 filtered, 5.12s. All 30 timing rows received; 16-thread accept mutex counts omitted in console, not reconstructed. Raw rows:
+```csv
+1,accept,atomic,20000,404500,696700,200000,0
+1,accept,mutex,20000,694400,854500,200000,0
+1,deny,atomic,20000,163300,175400,0,200000
+1,deny,mutex,20000,278700,585300,0,200000
+1,mixed,atomic,20000,398500,478100,200000,0
+1,mixed,mutex,20000,698300,966700,200000,0
+2,accept,atomic,40000,3637200,4967600,400000,0
+2,accept,mutex,40000,6746700,7116400,400000,0
+2,deny,atomic,40000,1564100,2451800,0,400000
+2,deny,mutex,40000,1842300,2755600,0,400000
+2,mixed,atomic,40000,2113500,2743100,227152,172848
+2,mixed,mutex,40000,4629500,5390500,240062,159938
+4,accept,atomic,80000,8376300,10225600,800000,0
+4,accept,mutex,80000,15967100,17529500,800000,0
+4,deny,atomic,80000,4634400,9660100,0,800000
+4,deny,mutex,80000,6266300,7070300,0,800000
+4,mixed,atomic,80000,4336200,5380300,262166,537834
+4,mixed,mutex,80000,9710200,10136600,272631,527369
+8,accept,atomic,160000,22490700,26354500,1600000,0
+8,accept,mutex,160000,33462100,37176000,1600000,0
+8,deny,atomic,160000,12298700,16124100,0,1600000
+8,deny,mutex,160000,13240400,13786100,0,1600000
+8,mixed,atomic,160000,11224300,13392600,440934,1159066
+8,mixed,mutex,160000,17278800,17872500,280471,1319529
+16,accept,atomic,320000,43376200,52999700,3200000,0
+16,accept,mutex,320000,67594300,70466600
+16,deny,atomic,320000,24853100,33289700,0,3200000
+16,deny,mutex,320000,26488900,31413700,0,3200000
+16,mixed,atomic,320000,21380800,26348300,940368,2259632
+16,mixed,mutex,320000,32145700,35726700,379221,2820779
+```
+Atomic wins 15/15 P50, 12/15 P95 (deny at 4/8/16 threads loses). Across separate runs 28/29 available P50 pairs favor atomic. Retain experimental atomic ledger; no universal superiority, mixed unequal successful work, no individual latency inference. No rerun needed for timing analysis. H.1 complete; H.2 generation accounting overhead remains.
