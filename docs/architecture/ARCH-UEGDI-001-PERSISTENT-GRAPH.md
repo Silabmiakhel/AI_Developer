@@ -178,3 +178,6 @@ Plan: B checked logical/capacity accounting with explicit units and no double-co
 
 ### OPT-06.B/C validation — TEST-UEGDI-040
 FN-057 native graph logical payload, vector capacity bytes and hash slot proxy (not additive to logical payload); FN-058 CSR logical payload; FN-059 dense BFS workspace; FN-060 dense Kahn phase maximum and conservative admission. Revision 59676f7. User Windows GNU all-target check 3.56s exit 0 (21 main warnings, 2 benchmark, 1 benchmark test); release compile 13.04s, evidence suite 67 passed, 0 failed, 10 ignored, 27 filtered, 0.59s, exit 0. Existing exact budget boundaries and native accounting passed. Workspace test name not visible in pasted console, suite totals support success but no separate named execution claim. B/C validated within dense logical accounting scope; sparse/mutable workspace, actual allocator overhead and output leases remain pending. No production activation.
+
+### OPT-06.D–G — TEST-UEGDI-041 validation
+Revision c03930f: Windows GNU all-target check 19.21s exit 0; release compile 18.35s; 77 passed, 0 failed, 10 ignored, 27 filtered, 0.64s, exit 0. FN-061–063 validated within experimental reservation scope. Console line 390 garbled; no separate named success claim for missing lines. Not a hard RSS cap, exhaustive concurrency proof or production publication. H overhead benchmark next.
