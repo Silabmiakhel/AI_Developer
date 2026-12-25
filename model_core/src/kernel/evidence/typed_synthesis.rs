@@ -79,7 +79,7 @@ fn related_links(graph: &mut TypedGraph, vectors: &[SemanticVector], threshold_p
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum Kind { Book, Chunk, Evidence, Claim }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
-pub(crate) enum Relation { DerivedFrom, Supports, RelatedTo }
+pub(crate) enum Relation { DerivedFrom, Supports, RelatedTo, Contradicts }
 #[derive(Debug)]
 pub(crate) struct Node { pub id: EvidenceIdentity, pub kind: Kind }
 #[derive(Debug,PartialEq,Eq,Hash,Clone,Copy)]
@@ -144,6 +144,7 @@ impl TypedGraph {
                         related_degree[e.from]+=1;
                         if related_degree[e.from]>RELATED_K { return Err("related degree bounds"); }
                     },
+                    Relation::Contradicts if matches!(pair,(Kind::Claim,Kind::Claim)|(Kind::Evidence,Kind::Evidence)) => {},
                     _ => return Err("invalid semantic types"),
                 }
             }
@@ -167,42 +168,139 @@ pub(crate) fn synthesize(book: &str,book_digest: &str,approval: &str,answer_dige
     synthesize_with_threshold(book,book_digest,approval,answer_digest,sources,DEFAULT_THRESHOLD_PPM)
 }
 
-pub(crate) fn synthesize_with_threshold(book: &str,book_digest: &str,approval: &str,answer_digest: &str,mut sources: Vec<Source>,threshold_ppm:u32)
+pub(crate) fn synthesize_with_threshold(book: &str,book_digest: &str,approval: &str,answer_digest: &str,sources: Vec<Source>,threshold_ppm:u32)
     -> Result<TypedGraph,&'static str> {
+    synthesize_multi_book_with_threshold(vec![ApprovedBook{book:book.into(),book_digest:book_digest.into(),
+        approval:approval.into(),answer_digest:answer_digest.into(),sources}],threshold_ppm,&[])
+}
+
+/// Trusted internal input; database adapter verifies each approval separately.
+pub(crate) struct ApprovedBook {
+    pub book:String,
+    pub book_digest:String,
+    pub approval:String,
+    pub answer_digest:String,
+    pub sources:Vec<Source>,
+}
+
+/// Explicit reviewer attestation, not a prediction or independent proof.
+pub(crate) struct ApprovedContradiction {
+    pub from:EvidenceIdentity,
+    pub to:EvidenceIdentity,
+    pub approved:bool,
+}
+
+pub(crate) fn synthesize_multi_book_with_threshold(mut books:Vec<ApprovedBook>,threshold_ppm:u32,
+    contradictions:&[ApprovedContradiction])->Result<TypedGraph,&'static str> {
     if !(1..=1_000_000).contains(&threshold_ppm) { return Err("invalid cosine threshold"); }
-    if book.is_empty() || book.len()>36 || approval.is_empty() || approval.len()>36 ||
-        !hex_digest(book_digest) || !hex_digest(answer_digest) || sources.is_empty() || sources.len()>MAX_SOURCES {
-        return Err("invalid typed source bounds");
+    if books.is_empty() || books.len()>MAX_SOURCES || contradictions.len()>MAX_EDGES {
+        return Err("typed batch bounds");
     }
-    sources.sort_by(|a,b| a.chunk.cmp(&b.chunk));
+    let total=books.iter().try_fold(0usize,|n,b|n.checked_add(b.sources.len())).ok_or("source overflow")?;
+    if total>MAX_SOURCES { return Err("typed source bounds"); }
+    books.sort_by(|a,b|a.book.cmp(&b.book));
+    let mut seen_books=HashSet::new();
     let mut graph=TypedGraph{nodes:Vec::new(),computational:Vec::new(),semantic:Vec::new()};
-    let root=graph.node(EvidenceIdentity::derive("typed-book-v1",book,book_digest),Kind::Book)?;
-    let mut vectors=Vec::with_capacity(sources.len());
-    let mut chunks=HashSet::new();
-    let mut supports=Vec::new();
-    for s in sources {
-        if s.chunk.is_empty() || s.chunk.len()>36 || !hex_digest(&s.digest) || !valid_vector(&s) || !chunks.insert(s.chunk.clone()) {
-            return Err("invalid typed chunk/vector");
+    let mut vectors=Vec::with_capacity(total);
+    // Equal approved answer digests share a claim, not merely similar answers.
+    let mut claims=std::collections::BTreeMap::<String,Vec<(String,String,usize)>>::new();
+    for mut b in books {
+        if b.book.is_empty() || b.book.len()>36 || b.approval.is_empty() || b.approval.len()>36 ||
+            !hex_digest(&b.book_digest) || !hex_digest(&b.answer_digest) || b.sources.is_empty() ||
+            !seen_books.insert(b.book.to_ascii_lowercase()) { return Err("invalid typed book"); }
+        b.sources.sort_by(|a,b|a.chunk.cmp(&b.chunk));
+        let root=graph.node(EvidenceIdentity::derive("typed-book-v1",&b.book,&b.book_digest),Kind::Book)?;
+        let mut chunks=HashSet::new();
+        let mut supports=0;
+        for s in b.sources {
+            if s.chunk.is_empty() || s.chunk.len()>36 || !hex_digest(&s.digest) || !valid_vector(&s) ||
+                !chunks.insert(s.chunk.to_ascii_lowercase()) { return Err("invalid typed chunk/vector"); }
+            let chunk_id=EvidenceIdentity::derive(&b.book,&s.chunk,&s.digest);
+            let chunk=graph.node(chunk_id,Kind::Chunk)?;
+            graph.edge(chunk,root,Relation::DerivedFrom)?;
+            let vector_hex:String=s.vector.iter().map(|v|format!("{:02x}",v)).collect();
+            let vector_id=EvidenceIdentity::derive(&s.model,&s.version,&vector_hex);
+            let evidence=graph.node(EvidenceIdentity::derive("typed-evidence-v1",&chunk_id.to_hex(),&vector_id.to_hex()),Kind::Evidence)?;
+            graph.edge(evidence,chunk,Relation::DerivedFrom)?;
+            if s.exact_answer && s.digest.eq_ignore_ascii_case(&b.answer_digest) {
+                claims.entry(b.answer_digest.to_ascii_lowercase()).or_default().push((b.book.clone(),b.approval.clone(),evidence));
+                supports+=1;
+            }
+            vectors.push(SemanticVector::new(evidence,s)?);
         }
-        let chunk_id=EvidenceIdentity::derive(book,&s.chunk,&s.digest);
-        let chunk=graph.node(chunk_id,Kind::Chunk)?;
-        graph.edge(chunk,root,Relation::DerivedFrom)?;
-        let vector_hex: String=s.vector.iter().map(|b| format!("{:02x}",b)).collect();
-        let vector_id=EvidenceIdentity::derive(&s.model,&s.version,&vector_hex);
-        let evidence=graph.node(EvidenceIdentity::derive("typed-evidence-v1",&chunk_id.to_hex(),&vector_id.to_hex()),Kind::Evidence)?;
-        graph.edge(evidence,chunk,Relation::DerivedFrom)?;
-        if s.exact_answer && s.digest.eq_ignore_ascii_case(answer_digest) { supports.push(evidence); }
-        vectors.push(SemanticVector::new(evidence,s)?);
+        if supports==0 { return Err("no exact approved claim evidence"); }
     }
-    if supports.is_empty() { return Err("no exact approved claim evidence"); }
-    let claim=graph.node(EvidenceIdentity::derive("typed-claim-v1",book,&format!("{}:{}",approval,answer_digest)),Kind::Claim)?;
-    for e in supports {
-        graph.edge(claim,e,Relation::DerivedFrom)?;
-        graph.edge(e,claim,Relation::Supports)?;
+    for (digest,supports) in claims {
+        // Preserve v1 identity for a single supporting book; multi-book identity
+        // binds the sorted set of approved sources and the exact answer digest.
+        let (book,approval,_)=&supports[0];
+        let id=if supports.iter().all(|(b,a,_)|b==book && a==approval) {
+            EvidenceIdentity::derive("typed-claim-v1",book,&format!("{}:{}",approval,digest))
+        } else {
+            let mut provenance=String::new();
+            let mut last=None;
+            for (b,a,_) in &supports {
+                if last!=Some((b,a)) {
+                    provenance.push_str(&format!("{}:{}{}:{}",b.len(),b,a.len(),a));
+                    last=Some((b,a));
+                }
+            }
+            EvidenceIdentity::derive("typed-claim-multi-v1",&digest,&provenance)
+        };
+        let claim=graph.node(id,Kind::Claim)?;
+        for (_,_,e) in supports {
+            graph.edge(claim,e,Relation::DerivedFrom)?;
+            graph.edge(e,claim,Relation::Supports)?;
+        }
     }
+    // Canonical direction for symmetric explicit contradictions.
+    let mut explicit=Vec::new();
+    for c in contradictions {
+        if !c.approved { return Err("contradiction not approved"); }
+        let a=graph.nodes.iter().position(|n|n.id==c.from).ok_or("unknown contradiction source")?;
+        let b=graph.nodes.iter().position(|n|n.id==c.to).ok_or("unknown contradiction target")?;
+        if a==b || !matches!((graph.nodes[a].kind,graph.nodes[b].kind),(Kind::Claim,Kind::Claim)|(Kind::Evidence,Kind::Evidence)) {
+            return Err("invalid contradiction types");
+        }
+        explicit.push(if graph.nodes[a].id.as_bytes()<graph.nodes[b].id.as_bytes(){(a,b)}else{(b,a)});
+    }
+    explicit.sort_unstable();
+    if explicit.windows(2).any(|w|w[0]==w[1]) { return Err("duplicate contradiction"); }
+    for (a,b) in explicit { graph.edge(a,b,Relation::Contradicts)?; }
     related_links(&mut graph,&vectors,threshold_ppm)?;
     graph.validate()?;
     Ok(graph)
+}
+
+/// Allocation-free aggregate and per-claim reporting. Per-claim counts use
+/// graph scans, not temporary sets; distinct Book nodes are counted once.
+#[derive(Debug,Default,PartialEq,Eq)]
+pub(crate) struct SynthesisSummary {
+    pub books:usize,pub chunks:usize,pub evidence:usize,pub claims:usize,
+    pub derived_from:usize,pub supports:usize,pub related_to:usize,pub contradicts:usize,
+}
+impl TypedGraph {
+    pub(crate) fn summary(&self)->SynthesisSummary {
+        let mut s=SynthesisSummary::default();
+        for n in &self.nodes {
+            match n.kind { Kind::Book=>s.books+=1,Kind::Chunk=>s.chunks+=1,Kind::Evidence=>s.evidence+=1,Kind::Claim=>s.claims+=1 }
+        }
+        for e in self.computational.iter().chain(&self.semantic) {
+            match e.kind { Relation::DerivedFrom=>s.derived_from+=1,Relation::Supports=>s.supports+=1,
+                Relation::RelatedTo=>s.related_to+=1,Relation::Contradicts=>s.contradicts+=1 }
+        }
+        s
+    }
+    /// Call on a validated graph. Iterator yields claim ID and distinct book count.
+    pub(crate) fn claim_support_counts(&self)->impl Iterator<Item=(EvidenceIdentity,usize)> + '_ {
+        self.nodes.iter().enumerate().filter(|(_,n)|n.kind==Kind::Claim).map(move |(claim,n)| {
+            let count=self.nodes.iter().enumerate().filter(|(book,b)|b.kind==Kind::Book &&
+                self.semantic.iter().any(|s|s.kind==Relation::Supports && s.to==claim &&
+                    self.computational.iter().any(|e|e.kind==Relation::DerivedFrom && e.from==s.from &&
+                        self.computational.iter().any(|c|c.kind==Relation::DerivedFrom && c.from==e.to && c.to==*book)))).count();
+            (n.id,count)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -296,5 +394,49 @@ mod cosine_tests {
         invalid.computational.push(edge);
         assert!(invalid.validate().is_err());
         assert!(synthesize_with_threshold("b",&"b".repeat(64),"a",&"a".repeat(64),sources(),1000001).is_err());
+    }
+}
+
+#[cfg(test)]
+mod multi_tests {
+    use super::*;
+    fn book(id:&str,digest:char)->ApprovedBook {
+        let hash=digest.to_string().repeat(64);
+        ApprovedBook{book:id.into(),book_digest:"b".repeat(64),approval:format!("approval-{}",id),answer_digest:hash.clone(),
+            sources:(0..2).map(|i|Source{chunk:i.to_string(),digest:hash.clone(),vector:1f32.to_le_bytes().to_vec(),
+                dim:1,model:"m".into(),version:"1".into(),exact_answer:true}).collect()}
+    }
+    #[test]
+    fn multi_book_shared_claim_and_cross_links() {
+        let g=synthesize_multi_book_with_threshold(vec![book("b",'a'),book("a",'a')],900000,&[]).unwrap();
+        let h=synthesize_multi_book_with_threshold(vec![book("a",'a'),book("b",'a')],900000,&[]).unwrap();
+        assert_eq!(g.nodes.iter().map(|n|n.id).collect::<Vec<_>>(),h.nodes.iter().map(|n|n.id).collect::<Vec<_>>());
+        assert_eq!(g.semantic,h.semantic);
+        assert_eq!(g.summary(),SynthesisSummary{books:2,chunks:4,evidence:4,claims:1,derived_from:12,supports:4,related_to:12,contradicts:0});
+        assert_eq!(g.claim_support_counts().next().unwrap().1,2);
+        assert!(g.semantic.iter().any(|e|e.kind==Relation::RelatedTo && e.from==2 && e.to==7));
+        assert!(synthesize_multi_book_with_threshold(vec![book("a",'a'),book("A",'a')],900000,&[]).is_err());
+    }
+    #[test]
+    fn explicit_contradictions_only() {
+        let input=||vec![book("a",'a'),book("b",'c')];
+        let g=synthesize_multi_book_with_threshold(input(),900000,&[]).unwrap();
+        let ids:Vec<_>=g.nodes.iter().filter(|n|n.kind==Kind::Claim).map(|n|n.id).collect();
+        assert_eq!(ids.len(),2);
+        assert_eq!(g.summary().contradicts,0);
+        let mut c=ApprovedContradiction{from:ids[0],to:ids[1],approved:false};
+        assert!(synthesize_multi_book_with_threshold(input(),900000,std::slice::from_ref(&c)).is_err());
+        c.approved=true;
+        let mut h=synthesize_multi_book_with_threshold(input(),900000,std::slice::from_ref(&c)).unwrap();
+        assert_eq!(h.summary().contradicts,1);
+        assert_eq!(g.computational,h.computational);
+        let edge=*h.semantic.iter().find(|e|e.kind==Relation::Contradicts).unwrap();
+        h.computational.push(edge);
+        assert!(h.validate().is_err());
+        c.from=g.nodes[0].id;
+        assert!(synthesize_multi_book_with_threshold(input(),900000,&[c]).is_err());
+        let evidence:Vec<_>=g.nodes.iter().filter(|n|n.kind==Kind::Evidence).map(|n|n.id).collect();
+        let e=ApprovedContradiction{from:evidence[0],to:evidence[1],approved:true};
+        assert_eq!(synthesize_multi_book_with_threshold(input(),900000,&[e]).unwrap().summary().contradicts,1);
     }
 }
