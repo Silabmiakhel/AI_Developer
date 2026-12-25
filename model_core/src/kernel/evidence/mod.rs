@@ -75,3 +75,53 @@ mod tests {
         assert_ne!(identity("ab","c","d"),identity("a","bc","d"));
     }
 }
+
+// OPT-07.G.2: process-wide observation and immutable policy snapshots.
+use arc_swap::ArcSwap;
+use std::sync::{Arc, LazyLock};
+use execution_telemetry::ExecutionTelemetry;
+use micro_probe_resume::SelectionPolicy;
+
+static TELEMETRY: ExecutionTelemetry = ExecutionTelemetry::new();
+static POLICY: LazyLock<ArcSwap<SelectionPolicy>> =
+    LazyLock::new(|| ArcSwap::from_pointee(SelectionPolicy::default()));
+
+fn telemetry() -> &'static ExecutionTelemetry { &TELEMETRY }
+fn policy_snapshot() -> Arc<SelectionPolicy> { POLICY.load_full() }
+
+pub fn status_json() -> String {
+    let t = telemetry().snapshot();
+    let p = policy_snapshot();
+    serde_json::json!({
+        "live_routing": false,
+        "leaf_hits": t.leaf_hits,
+        "stack_hits": t.stack_hits,
+        "dense_resumes": t.dense_resumes,
+        "sparse_fallbacks": t.sparse_fallbacks,
+        "budget_denials": t.budget_denials,
+        "policy": {
+            "max_dense_bytes": p.max_dense_bytes,
+            "max_dense_nodes": p.max_dense_nodes,
+            "min_discovered": p.min_discovered,
+            "min_scanned": p.min_scanned
+        }
+    }).to_string()
+}
+
+#[cfg(test)]
+mod live_status_tests {
+    use super::*;
+    #[test]
+    fn evidence_status_wiring() {
+        let status: serde_json::Value = serde_json::from_str(&crate::kernel::status_json()).unwrap();
+        let evidence = &status["evidence"];
+        assert_eq!(evidence["live_routing"], false);
+        for key in ["leaf_hits", "stack_hits", "dense_resumes", "sparse_fallbacks", "budget_denials"] {
+            assert!(evidence[key].is_u64());
+        }
+        let p = policy_snapshot();
+        assert_eq!(evidence["policy"]["max_dense_bytes"].as_u64(), Some(p.max_dense_bytes as u64));
+        assert!(Arc::ptr_eq(&p, &policy_snapshot()));
+        assert!(std::ptr::eq(telemetry(), telemetry()));
+    }
+}

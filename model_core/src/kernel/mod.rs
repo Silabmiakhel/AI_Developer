@@ -28,5 +28,5 @@ pub fn select(policy:RequestPolicy)->Route {
     route
 }
 pub fn status_json()->String {
-    format!("{{\"ok\":true,\"policy_version\":1,\"rejected\":{},\"grounded\":{},\"candidate\":{},\"analyzed\":{},\"complex_signals\":{},\"semantic_classifier_ready\":false,\"adaptive_cost_ready\":false,\"scace\":{},\"scheduler\":{},\"residency\":{},\"context\":{}}}",REJECTED.load(Ordering::Relaxed),GROUNDED.load(Ordering::Relaxed),CANDIDATE.load(Ordering::Relaxed),ANALYZED.load(Ordering::Relaxed),COMPLEX_SIGNALS.load(Ordering::Relaxed),scace::status_json(),scheduler::status_json(),residency::status_json(),context::status_json())
+    format!("{{\"ok\":true,\"policy_version\":1,\"rejected\":{},\"grounded\":{},\"candidate\":{},\"analyzed\":{},\"complex_signals\":{},\"semantic_classifier_ready\":false,\"adaptive_cost_ready\":false,\"scace\":{},\"scheduler\":{},\"residency\":{},\"context\":{},\"evidence\":{}}}",REJECTED.load(Ordering::Relaxed),GROUNDED.load(Ordering::Relaxed),CANDIDATE.load(Ordering::Relaxed),ANALYZED.load(Ordering::Relaxed),COMPLEX_SIGNALS.load(Ordering::Relaxed),scace::status_json(),scheduler::status_json(),residency::status_json(),context::status_json(),evidence::status_json())
 }

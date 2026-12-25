@@ -15,6 +15,11 @@ pub(super) struct TelemetrySnapshot {
 }
 fn increment(c:&AtomicU64){let _=c.try_update(Ordering::Relaxed,Ordering::Relaxed,|v|Some(v.saturating_add(1)));}
 impl ExecutionTelemetry {
+    pub(super) const fn new() -> Self {
+        Self { leaf_hits: AtomicU64::new(0), stack_hits: AtomicU64::new(0),
+            dense_resumes: AtomicU64::new(0), sparse_fallbacks: AtomicU64::new(0),
+            budget_denials: AtomicU64::new(0) }
+    }
     // Individual counters are atomic; the combined read is not a transactional snapshot.
     pub(super) fn snapshot(&self)->TelemetrySnapshot{
         let read=|c:&AtomicU64|c.load(Ordering::Relaxed);
