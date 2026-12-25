@@ -262,3 +262,14 @@ retained,engine,iterations,p50_batch_ns,p95_batch_ns
 64,accounted,20000,4613400,6804300
 ```
 64 retained: accounted P50 overhead 10.54%, batch-normalized difference 21.99 ns/cycle; P95 13.06% lower, not proof of general tail improvement. Missing 0/plain, 1/plain, 1/accounted, 8/plain. Single-thread synthetic u64 lifecycle, not graph construction or concurrent reader throughput. H.2 remains open pending complete output; capture separate rerun to file rather than merge samples.
+
+### BENCH-UEGDI-043 second run (partial console)
+Cached build 0.29s; 1 passed, 0 failed, 115 filtered, 0.72s, exit 0. PowerShell stderr wrapper is not a Rust test failure. Visible rows:
+```csv
+1,accounted,20000,3585600,3991600
+8,plain,20000,3455800,4267000
+8,accounted,20000,3604800,4043400
+64,plain,20000,3854000,4241300
+64,accounted,20000,4076800,4442000
+```
+P50 overhead 8 retained: 4.31%, 7.45 ns/cycle; 64 retained: 5.78%, 11.14 ns/cycle. Missing both zero-retained rows and one-retained plain row. Keep runs separate. Request existing raw file attachment, not another rerun. H.2 remains open.
