@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod calibrated_selector;
+#[cfg(test)]
 mod calibration_domain;
 #[cfg(test)]
 mod residual_calibration;
