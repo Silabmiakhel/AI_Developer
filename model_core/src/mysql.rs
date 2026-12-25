@@ -1045,6 +1045,56 @@ mod opt08_2_mysql_integration {
         b.verify_cleanup().unwrap();
         println!("[OPT-08.4] ALL CONTRACT CHECKS PASSED");
     }
+    #[test]
+    #[ignore = "Requires live MySQL and temporary database writes; run alone"]
+    fn opt09_6_live_mysql_typed_synthesis() {
+        use crate::deputy::typed_synthesis::{synthesize_kb_multi_claim,typed_synthesis_report_json};
+        use crate::kernel::evidence::typed_synthesis::{ClaimStatus,Relation};
+        let db=Mysql::new().unwrap();
+        let mut a=TestFixture::new(&db);
+        let mut b=TestFixture::new(&db);
+        let va=simple_uuid();
+        let vb=simple_uuid();
+        println!("[OPT-09.6] books={},{} approvals={},{} vectors={},{}",a.book_id,b.book_id,a.approval_id,b.approval_id,va,vb);
+        a.seed().unwrap();
+        b.seed().unwrap();
+        for (f,vid,values) in [(&a,&va,[1f32,0f32]),(&b,&vb,[4f32,1f32])] {
+            let mut c=db.conn().unwrap();
+            let answer="Synthetic OPT-09.6 exact approved answer";
+            c.exec_drop("UPDATE knowledge_chunks SET text=? WHERE id=?",(answer,&f.chunk_id)).unwrap();
+            let bytes:Vec<u8>=values.iter().flat_map(|v|v.to_le_bytes()).collect();
+            c.exec_drop("INSERT INTO knowledge_vectors (id,chunk_id,vector,dim,dtype,model_id,model_version) VALUES (?,?,?,2,'float32','opt09-test','1')",
+                (vid,&f.chunk_id,bytes)).unwrap();
+            c.exec_drop("UPDATE knowledge_books SET content_hash=?,total_vectors=1,updated_at=CURRENT_TIMESTAMP - INTERVAL 10 MINUTE WHERE id=?",
+                ("a".repeat(64),&f.book_id)).unwrap();
+            c.exec_drop("UPDATE fast_aq_entries SET answer=?,status='approved',approved_by='OPT-09.6-TEST',approved_at=CURRENT_TIMESTAMP WHERE id=?",
+                (answer,&f.approval_id)).unwrap();
+        }
+        let approval=CycleApproval{teacher_authorized:true,kb_evidence_verified:true,validation_approved:true,experiment_approved:true};
+        let selections=[(a.book_id.as_str(),a.approval_id.as_str()),(b.book_id.as_str(),b.approval_id.as_str())];
+        let g=synthesize_kb_multi_claim(&db,&approval,&selections,900000,&[]).unwrap();
+        assert_eq!(g.summary().books,2);
+        assert_eq!(g.summary().evidence,2);
+        assert_eq!(g.semantic.iter().filter(|e|e.kind==Relation::RelatedTo).count(),2);
+        let r=g.analyze_claims();
+        assert_eq!(r.len(),1);
+        assert_eq!(r[0].supporting_books,2);
+        assert_eq!(r[0].supporting_evidence,2);
+        assert_eq!(r[0].status,ClaimStatus::Uncontested);
+        assert_eq!(r[0].direct_contradictions+r[0].evidence_contradictions,0);
+        let json=typed_synthesis_report_json(&g).unwrap();
+        assert_eq!(crate::json::Json::parse(&json).unwrap().get_bool("automatic_learning"),Some(false));
+        assert_eq!(crate::deputy::run_typed_synthesis_cycle(&db,&approval,&selections,900000).unwrap(),json);
+        println!("[PASS] {}",json);
+        a.cleanup().unwrap(); b.cleanup().unwrap();
+        a.verify_cleanup().unwrap(); b.verify_cleanup().unwrap();
+        for id in [&va,&vb] {
+            let count:Option<u64>=db.conn().unwrap().exec_first("SELECT COUNT(*) FROM knowledge_vectors WHERE id=?",(id,)).unwrap();
+            assert_eq!(count,Some(0));
+        }
+        println!("[CLEANUP PASS] knowledge_vectors (both books)");
+    }
+
 }
 
 impl Mysql {

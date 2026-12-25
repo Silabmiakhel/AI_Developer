@@ -150,7 +150,7 @@ pub(crate) fn deputy_route_with_db(method: &str, path: &str, body: &[u8], header
     if (method, path) == ("GET", "/deputy/settings") {
         return Some(response("200 OK", crate::deputy::settings_json()));
     }
-    if method != "POST" || !matches!(path,"/deputy/evidence-cycle"|"/deputy/kb-cycle"|"/deputy/kb-multi-cycle") { return None; }
+    if method != "POST" || !matches!(path,"/deputy/evidence-cycle"|"/deputy/kb-cycle"|"/deputy/kb-multi-cycle"|"/api/deputy/admin"|"/api/deputy/admin/") { return None; }
     if !authorize_admin_loopback(headers,loopback,secret) {
         return Some(error("403 Forbidden", "Deputy authorization required"));
     }
@@ -186,6 +186,31 @@ pub(crate) fn deputy_route_with_db(method: &str, path: &str, body: &[u8], header
     if !approval.is_approved() { return Some(error("403 Forbidden", "Cycle approval required")); }
     fn integer(v: &crate::json::Json) -> Option<u64> {
         v.as_f64().filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= 9007199254740991.0).map(|n| n as u64)
+    }
+    if matches!(path,"/api/deputy/admin"|"/api/deputy/admin/") {
+        if root.get_str("action")!=Some("synthesize_typed") { return Some(error("400 Bad Request","Unknown deputy action")); }
+        if root.get_bool("approved")!=Some(true) { return Some(error("403 Forbidden","Explicit synthesis approval required")); }
+        let parsed=(|| {
+            let threshold=match root.get("threshold_ppm") {
+                Some(v)=>u32::try_from(integer(v)?).ok()?,
+                None=>900000,
+            };
+            if !(1..=1000000).contains(&threshold) { return None; }
+            let selections=if let Some(items)=root.get("selections") {
+                if root.get("book_id").is_some() || root.get("approval_id").is_some() { return None; }
+                let items=items.as_array()?;
+                if items.is_empty() || items.len()>1024 { return None; }
+                items.iter().map(|v|Some((v.get_str("book_id")?,v.get_str("approval_id")?))).collect::<Option<Vec<_>>>()?
+            } else { vec![(root.get_str("book_id")?,root.get_str("approval_id")?)] };
+            crate::deputy::validate_kb_selections(&selections).ok()?;
+            Some((threshold,selections))
+        })();
+        let Some((threshold,selections))=parsed else { return Some(error("400 Bad Request","Invalid synthesis fields")); };
+        let Some(db)=db else { return Some(error("503 Service Unavailable","KB unavailable")); };
+        return Some(match crate::deputy::run_typed_synthesis_cycle(db,&approval,&selections,threshold) {
+            Ok(json)=>response("200 OK",json),
+            Err(_)=>error("400 Bad Request","Typed synthesis rejected or unavailable"),
+        });
     }
     if path == "/deputy/kb-multi-cycle" {
         let parsed = (|| {

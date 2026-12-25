@@ -155,10 +155,10 @@ fn main() {
 fn handle_client(mut stream: TcpStream, state: Arc<Mutex<AppState>>) {
     let (method, path, body, headers) = read_http_request(&mut stream).unwrap_or_default();
     let loopback = stream.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
-    let secret = if matches!(path.as_str(), "/deputy/evidence-cycle" | "/deputy/kb-cycle" | "/deputy/kb-multi-cycle") {
+    let secret = if matches!(path.as_str(), "/deputy/evidence-cycle" | "/deputy/kb-cycle" | "/deputy/kb-multi-cycle" | "/api/deputy/admin" | "/api/deputy/admin/") {
         std::env::var("MADAR_DEPUTY_ADMIN_TOKEN").unwrap_or_default()
     } else { String::new() };
-    let kb_db = if matches!(path.as_str(), "/deputy/kb-cycle" | "/deputy/kb-multi-cycle") { Some(Arc::clone(&state.lock().unwrap().db)) } else { None };
+    let kb_db = if matches!(path.as_str(), "/deputy/kb-cycle" | "/deputy/kb-multi-cycle" | "/api/deputy/admin" | "/api/deputy/admin/") { Some(Arc::clone(&state.lock().unwrap().db)) } else { None };
     let deputy_response = if kb_db.is_some() {
         http::deputy_route_with_db(&method,&path,&body,&headers,loopback,&secret,kb_db.as_deref())
     } else { http::deputy_route(&method,&path,&body,&headers,loopback,&secret) };

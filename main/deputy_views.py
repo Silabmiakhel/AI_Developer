@@ -107,6 +107,30 @@ def deputy_admin(request):
         approval = data.get("approval")
         if not isinstance(approval, dict) or any(approval.get(k) is not True for k in APPROVAL_KEYS):
             return _error("Explicit cycle approval required", 403)
+        action = data.get("action")
+        if action not in (None, "synthesize_typed"):
+            raise ValueError()
+        if action == "synthesize_typed":
+            if data.get("approved") is not True:
+                return _error("Explicit synthesis approval required", 403)
+            threshold = data.get("threshold_ppm", 900000)
+            if type(threshold) is not int or not 1 <= threshold <= 1000000:
+                raise ValueError()
+            payload = {"action": action, "approved": True, "threshold_ppm": threshold,
+                       "approval": {k: True for k in APPROVAL_KEYS}}
+            if "selections" in data:
+                if "book_id" in data or "approval_id" in data:
+                    raise ValueError()
+                items = data["selections"]
+                if not isinstance(items, list) or not 1 <= len(items) <= 1024:
+                    raise ValueError()
+                selections = [_selection(item) for item in items]
+                if len({item["book_id"].lower() for item in selections}) != len(selections):
+                    raise ValueError()
+                payload["selections"] = selections
+            else:
+                payload.update(_selection(data))
+            return _core_request("/api/deputy/admin", payload)
         generation, limit = data.get("expected_generation"), data.get("limit")
         if type(generation) is not int or not 0<=generation<=9007199254740991:
             raise ValueError()
