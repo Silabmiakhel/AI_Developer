@@ -1,10 +1,9 @@
+mod execution_telemetry;
 #[cfg(test)]
 mod concurrency_stress_benchmark;
 #[cfg(test)]
 mod fresh_holdout_benchmark;
-#[cfg(test)]
 mod adaptive_impact_order;
-#[cfg(test)]
 mod micro_probe_resume;
 #[cfg(test)]
 mod independent_calibration_benchmark;
@@ -36,9 +35,7 @@ mod resource_benchmark;
 mod resource_validation;
 #[cfg(test)]
 mod generation_accounting;
-#[cfg(test)]
 mod resource_ledger;
-#[cfg(test)]
 mod workspace_accounting;
 #[cfg(test)]
 mod memory_accounting;
@@ -48,11 +45,9 @@ mod csr_memory_benchmark;
 mod csr_benchmark;
 #[cfg(test)]
 mod csr_validation;
-#[cfg(test)]
 mod csr_dense_workspace;
 #[cfg(test)]
 mod csr_traversal;
-#[cfg(test)]
 mod csr_storage;
 #[cfg(test)]
 mod native_registry;
