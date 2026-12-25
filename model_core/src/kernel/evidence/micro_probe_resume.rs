@@ -4,7 +4,7 @@ use std::{sync::Arc,mem::size_of};
 const K:usize=32;
 const EDGE_CAP:usize=128;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Route{Inline,Sparse,Dense}
+pub(super) enum Route{Inline,Sparse,Dense}
 pub(super) struct Probe{pub(super) nodes:[NodeId;K],pub(super) len:usize,pub(super) cursor:usize,pub(super) edge:usize,scanned:usize}
 pub(super) fn probe(g:&CsrStorage,root:NodeId,limit:usize)->Result<Probe,&'static str>{
     if g.neighbors(root).is_none(){return Err("unknown root");}
@@ -28,9 +28,9 @@ pub(super) fn probe(g:&CsrStorage,root:NodeId,limit:usize)->Result<Probe,&'stati
 }
 struct Output{nodes:Vec<NodeId>,_lease:Reservation}
 enum Nodes{Inline(Probe),Heap(Output)}
-struct ResultNodes{nodes:Nodes,route:Route,discovered:usize,scanned:usize}
+pub(super) struct ResultNodes{nodes:Nodes,pub(super) route:Route,discovered:usize,scanned:usize}
 impl ResultNodes{
-    fn as_slice(&self)->&[NodeId]{match &self.nodes{Nodes::Inline(p)=>&p.nodes[..p.len],Nodes::Heap(o)=>&o.nodes}}
+    pub(super) fn as_slice(&self)->&[NodeId]{match &self.nodes{Nodes::Inline(p)=>&p.nodes[..p.len],Nodes::Heap(o)=>&o.nodes}}
 }
 fn allocated<T:Copy>(n:usize,value:T)->Result<Vec<T>,&'static str>{
     let mut v=Vec::new();v.try_reserve_exact(n).map_err(|_|"allocation")?;v.resize(n,value);Ok(v)
@@ -59,7 +59,7 @@ impl Table{
         let i=self.position(id);self.slots[i]=Some(id);self.len+=1;Ok(true)
     }
 }
-fn run(g:&CsrStorage,root:NodeId,limit:usize,l:&Arc<ResourceLedger>,forced:Option<Route>)->Result<ResultNodes,&'static str>{
+pub(super) fn run(g:&CsrStorage,root:NodeId,limit:usize,l:&Arc<ResourceLedger>,forced:Option<Route>)->Result<ResultNodes,&'static str>{
     let p=probe(g,root,limit)?;
     let cap=limit.min(g.node_count());
     let discovered=p.len;let scanned=p.scanned;
@@ -161,4 +161,16 @@ fn benchmark_micro_probe_resume(){
             }
         }
     }
+}
+
+// FN-UEGDI-079: accounted sparse baseline, starts at root without probing.
+// Uses the same table/queue implementation as sparse continuation.
+pub(super) fn accounted_sparse(g:&CsrStorage,root:NodeId,limit:usize,l:&Arc<ResourceLedger>)->Result<ResultNodes,&'static str>{
+    if g.neighbors(root).is_none(){return Err("unknown root");}
+    let cap=limit.min(g.node_count());if cap==0{return Err("visit limit");}
+    let p=Probe{nodes:[root;K],len:1,cursor:0,edge:0,scanned:0};
+    let bytes=cap.checked_mul(size_of::<NodeId>()).ok_or("overflow")?;
+    let lease=l.reserve(bytes).ok_or("workspace budget")?;
+    let q=resume_sparse(g,&p,cap,l)?;
+    Ok(ResultNodes{nodes:Nodes::Heap(Output{nodes:q,_lease:lease}),route:Route::Sparse,discovered:1,scanned:0})
 }
