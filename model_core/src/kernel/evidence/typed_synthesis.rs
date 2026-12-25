@@ -75,7 +75,7 @@ fn related_links(graph: &mut TypedGraph, vectors: &[SemanticVector], threshold_p
     let count: usize=best.iter().map(Vec::len).sum();
     if count>MAX_EDGES-graph.computational.len()-graph.semantic.len() { return Err("related edge budget"); }
     for (i,neighbors) in best.into_iter().enumerate() {
-        for (_,j) in neighbors { graph.edge(vectors[i].node,vectors[j].node,Relation::RelatedTo)?; }
+        for (score,j) in neighbors { graph.edge(vectors[i].node,vectors[j].node,Relation::RelatedTo)?; graph.related_ranks.insert((vectors[i].node,vectors[j].node),score); }
     }
     Ok(())
 }
@@ -93,6 +93,8 @@ pub(crate) struct TypedGraph {
     pub nodes: Vec<Node>,
     pub computational: Vec<Edge>,
     pub semantic: Vec<Edge>,
+    pub(crate) book_labels: std::collections::HashMap<usize,String>,
+    pub(crate) related_ranks: std::collections::HashMap<(usize,usize),u64>,
 }
 pub(crate) struct Source {
     pub chunk: String,
@@ -217,7 +219,7 @@ pub(crate) fn synthesize_multi_book_with_threshold(mut books:Vec<ApprovedBook>,t
     if total>MAX_SOURCES { return Err("typed source bounds"); }
     books.sort_by(|a,b|a.book.cmp(&b.book));
     let mut seen_books=HashSet::new();
-    let mut graph=TypedGraph{nodes:Vec::new(),computational:Vec::new(),semantic:Vec::new()};
+    let mut graph=TypedGraph{nodes:Vec::new(),computational:Vec::new(),semantic:Vec::new(),book_labels:Default::default(),related_ranks:Default::default()};
     let mut vectors=Vec::with_capacity(total);
     // Equal approved answer digests share a claim, not merely similar answers.
     let mut claims=std::collections::BTreeMap::<String,Vec<(String,String,usize)>>::new();
@@ -227,6 +229,7 @@ pub(crate) fn synthesize_multi_book_with_threshold(mut books:Vec<ApprovedBook>,t
             !seen_books.insert(b.book.to_ascii_lowercase()) { return Err("invalid typed book"); }
         b.sources.sort_by(|a,b|a.chunk.cmp(&b.chunk));
         let root=graph.node(EvidenceIdentity::derive("typed-book-v1",&b.book,&b.book_digest),Kind::Book)?;
+        graph.book_labels.insert(root,b.book.clone());
         let mut chunks=HashSet::new();
         let mut supports=0;
         for s in b.sources {
@@ -717,7 +720,7 @@ mod reasoning_tests {
         for &p in parents { g.edge(claim,p,Relation::DerivedFrom).unwrap(); }
         claim
     }
-    fn empty()->TypedGraph { TypedGraph{nodes:vec![],computational:vec![],semantic:vec![]} }
+    fn empty()->TypedGraph { TypedGraph{nodes:vec![],computational:vec![],semantic:vec![],book_labels:Default::default(),related_ranks:Default::default()} }
     #[test]
     fn reasoning_three_levels() {
         let mut g=empty();

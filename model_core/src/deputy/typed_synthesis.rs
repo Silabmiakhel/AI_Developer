@@ -85,6 +85,8 @@ pub(crate) fn typed_synthesis_report_json(graph:&TypedGraph)->Result<String,&'st
     }
     out.push_str("],\"skill_library\":");
     out.push_str(&governed_skill_library_json(&[],&[])?);
+    out.push_str(",\"discovery_and_capabilities\":");
+    out.push_str(&discovery_and_capability_report_json(graph,&[],&[],&[])?);
     out.push('}');
     if out.len()>MAX_JSON { return Err("typed report byte budget"); }
     Ok(out)
@@ -197,4 +199,39 @@ fn governed_skill_json_contract() {
     assert!(j.get("teacher_calibrations").is_some() && j.get("skills").is_some());
     assert!(out.contains(r#""reliability_ppm":400000"#));
     assert!(out.contains(r#""skill_confidence_ppm":200000"#));
+}
+
+pub(crate) fn discovery_and_capability_report_json(graph:&TypedGraph,skills:&[crate::kernel::evidence::skill_synthesis::DistilledSkill],
+    available:&[crate::kernel::evidence::identity::EvidenceIdentity],blocked:&[crate::kernel::evidence::identity::EvidenceIdentity])->Result<String,&'static str>{
+    use std::fmt::Write;
+    use crate::kernel::evidence::skill_composition::{compose_skills_forward,discover_cross_book_bridges};
+    const CAP:usize=256*1024;
+    let mut denied=blocked.to_vec();
+    for r in graph.analyze_reasoning_chains()? {if r.status!=typed_synthesis::ClaimStatus::Uncontested && !denied.contains(&r.step.claim_id){denied.push(r.step.claim_id);}}
+    let capabilities=compose_skills_forward(skills,available,&denied)?;
+    let discoveries=discover_cross_book_bridges(graph,MAX_SOURCES)?;
+    let mut out=String::from(r#"{"automatic_learning":false,"skill_execution":false,"capabilities":["#);
+    for (i,c) in capabilities.iter().enumerate(){
+        if i!=0{out.push(',');}
+        let ids=|v:&[crate::kernel::evidence::identity::EvidenceIdentity]|v.iter().map(|x|format!(r#""{}""#,x.to_hex())).collect::<Vec<_>>().join(",");
+        write!(&mut out,r#"{{"capability_id":"{}","target_claim":"{}","ordered_skill_ids":[{}],"initial_premises":[{}],"chain_depth":{},"composed_confidence_ppm":{}}}"#,c.capability_id.to_hex(),c.target_claim.to_hex(),ids(&c.ordered_skill_ids),ids(&c.initial_premises),c.chain_depth,c.composed_confidence_ppm).map_err(|_|"composition serialization")?;
+        if out.len()>CAP-2{return Err("composition report budget");}
+    }
+    out.push_str(r#"],"discoveries":["#);
+    for (i,r) in discoveries.iter().enumerate(){
+        if i!=0{out.push(',');}
+        write!(&mut out,r#"{{"discovery_id":"{}","book_a":{},"book_b":{},"evidence_a":"{}","evidence_b":"{}","claim_a":"{}","claim_b":"{}","similarity_billionths":{},"discovery_score_ppm":{},"status":"hypothesis_pending_approval"}}"#,r.discovery_id.to_hex(),crate::json::json_string(&r.book_a),crate::json::json_string(&r.book_b),r.evidence_a.to_hex(),r.evidence_b.to_hex(),r.claim_a.to_hex(),r.claim_b.to_hex(),r.similarity_billionths,r.discovery_score_ppm).map_err(|_|"discovery serialization")?;
+        if out.len()>CAP-2{return Err("discovery report budget");}
+    }
+    out.push_str("]}");if out.len()>CAP{return Err("discovery report budget");}Ok(out)
+}
+#[cfg(test)]
+#[test]
+fn discovery_capability_json_contract(){
+    let digest="a".repeat(64);
+    let g=typed_synthesis::synthesize("b",&"b".repeat(64),"a",&digest,vec![typed_synthesis::Source{chunk:"c".into(),digest:digest.clone(),vector:1f32.to_le_bytes().to_vec(),dim:1,model:"m".into(),version:"1".into(),exact_answer:true}]).unwrap();
+    let out=discovery_and_capability_report_json(&g,&[],&[],&[]).unwrap();
+    let j=crate::json::Json::parse(&out).unwrap();
+    assert_eq!(j.get_bool("automatic_learning"),Some(false));assert_eq!(j.get_bool("skill_execution"),Some(false));
+    assert!(j.get("capabilities").is_some()&&j.get("discoveries").is_some());
 }
