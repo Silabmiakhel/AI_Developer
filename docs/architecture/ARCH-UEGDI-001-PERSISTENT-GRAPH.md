@@ -556,3 +556,7 @@ PDF page extraction errors now propagate; PDFs without meaningful text fail inst
 
 ### FIX-2B.1 — bounded multilingual chunk construction
 Preserve heading text as evidence, recognize Arabic question punctuation, split long units at word boundaries where possible, prevent overlap starting inside words, and separate section metadata. Added regression for long mixed Persian/English text. No PDF visual-order correction or embedding migration is claimed; those remain pending. Build and local acceptance pending.
+
+
+### FIX-2B.2a — conservative extraction normalization
+Remove directional formatting controls and soft hyphens from extracted text; normalize nonbreaking spaces, preserve Persian joiners and logical order. Regression covers mixed Persian/C++ and joiners. This does not repair visually reversed PDF glyph order; a layout-aware extractor and local PDF acceptance test remain necessary. No new dependency or automatic reindex. Compilation pending.

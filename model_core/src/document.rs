@@ -180,7 +180,8 @@ fn normalize_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_blank = false;
     for line in s.lines() {
-        let l = line.trim_end().trim_start_matches('\u{feff}');
+        let cleaned = normalize_extracted_line(line);
+        let l = cleaned.trim_end().trim_start_matches('\u{feff}');
         if l.trim().is_empty() {
             if !prev_blank { out.push('\n'); prev_blank = true; }
         } else {
@@ -234,4 +235,23 @@ pub fn to_json(doc: &ExtractedDoc) -> String {
         pages.join(","),
         headings.join(",")
     )
+}
+
+
+/// Remove extraction-only directional formatting while retaining joiners and
+/// logical character order. This is not visual-to-logical bidi reconstruction.
+fn normalize_extracted_line(line: &str) -> String {
+    line.chars().filter_map(|c| match c {
+        '\u{00ad}' | '\u{061c}' | '\u{200e}' | '\u{200f}' |
+        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}' => None,
+        '\u{00a0}' | '\u{202f}' => Some(' '),
+        _ => Some(c),
+    }).collect()
+}
+
+#[test]
+fn fix2b2_preserves_logical_mixed_text() {
+    assert_eq!(normalize_extracted_line("\u{200f}متحول\u{00a0}C++\u{202c}"), "متحول C++");
+    assert_eq!(normalize_extracted_line("می\u{200c}شود"), "می\u{200c}شود");
+    assert_eq!(normalize_extracted_line("int x = 42;"), "int x = 42;");
 }
