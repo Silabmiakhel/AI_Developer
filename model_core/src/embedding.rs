@@ -12,7 +12,7 @@ const STOPWORDS: &[&str] = &[
     "was", "were", "be", "been", "by", "as", "at", "from", "that", "this", "it", "its",
     "not", "but", "can", "will", "have", "has", "had", "their", "which", "what", "how",
     "و", "در", "به", "از", "که", "این", "آن", "با", "برای", "می", "است", "هست", "های",
-    "ها", "را", " یا ", "کر", "renal", "a", "an", "the",
+    "ها", "را", "یا", "کر",
 ];
 
 /// Normalize and tokenize mixed Persian/Arabic/English text.
@@ -123,6 +123,20 @@ mod tests {
         assert_ne!(a, c);
         let dot: f32 = a.iter().zip(c.iter()).map(|(x, y)| x * y).sum();
         assert!(dot.abs() < 0.6, "unexpectedly similar unrelated texts: {}", dot);
+    }
+
+    #[test]
+    fn stopwords_are_clean_and_domain_terms_survive() {
+        // No duplicate or whitespace-padded entries (padded entries never match).
+        let mut seen = std::collections::HashSet::new();
+        assert!(STOPWORDS.iter().all(|w| !w.is_empty() && w.trim() == *w && seen.insert(*w)));
+        // Medical/scientific term must not be dropped as a stopword.
+        assert!(tokenize("renal function").contains(&"renal".to_string()));
+        // Persian conjunction "یا" and English articles are filtered.
+        let tokens = tokenize("کلیه یا renal the");
+        assert!(!tokens.contains(&"یا".to_string()));
+        assert!(!tokens.contains(&"the".to_string()));
+        assert!(tokens.contains(&"renal".to_string()));
     }
 
     #[test]
